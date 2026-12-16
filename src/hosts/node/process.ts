@@ -17,6 +17,7 @@ import type {
   ChildStdio,
   ProcessPort,
   SpawnRequest,
+  StdinSource,
 } from '../../ports/process.ts';
 import { err, type HostError, type HostErrorCode, ok, type Result } from '../../ports/result.ts';
 import { openPolicyTransfer } from './policy-loader.ts';
@@ -90,12 +91,15 @@ function stdioOption(
  * A connected stream socket pair (what libuv's `pipe` stdio is, too), for a host pipe that
  * two child streams share: the child gets the client side on both, the parent reads the other.
  */
-async function socketPair(): Promise<Result<{ child: Socket; parent: Socket }, HostError>> {
+async function socketPair(
+  forInput = false,
+): Promise<Result<{ child: Socket; parent: Socket }, HostError>> {
   const address =
     process.platform === 'linux'
       ? `\0moonrun-js-${process.pid}-${randomBytes(8).toString('hex')}`
       : path.join(tmpdir(), `moonrun-js-${process.pid}-${randomBytes(8).toString('hex')}.sock`);
-  const server = createServer();
+  // The parent's copy of a child's stdin must never read ahead of the child.
+  const server = createServer({ pauseOnConnect: forInput });
   let child: Socket | undefined;
   let parent: Socket | undefined;
   try {
@@ -111,7 +115,7 @@ async function socketPair(): Promise<Result<{ child: Socket; parent: Socket }, H
       connecting.once('connect', resolve);
     });
     parent = await accepted;
-    return ok({ child, parent });
+    return ok(forInput ? { child: parent, parent: child } : { child, parent });
   } catch (e) {
     child?.destroy();
     parent?.destroy();
@@ -191,7 +195,12 @@ function unrefStream(stream: Readable | Writable | null): void {
   socket?.unref?.();
 }
 
-function wrap(child: NodeChildProcess, pid: number, merged: Socket | undefined): ChildProcess {
+function wrap(
+  child: NodeChildProcess,
+  pid: number,
+  merged: Socket | undefined,
+  stdin: ChildInput | undefined,
+): ChildProcess {
   const exits: ((exit: ChildExit) => void)[] = [];
   let exit: ChildExit | undefined;
   child.on('exit', (code, signal) => {
@@ -207,7 +216,7 @@ function wrap(child: NodeChildProcess, pid: number, merged: Socket | undefined):
   child.on('error', () => {});
   return {
     pid,
-    stdin: child.stdin === null ? undefined : input(child.stdin),
+    stdin: stdin ?? (child.stdin === null ? undefined : input(child.stdin)),
     stdout:
       merged !== undefined
         ? output(merged)
@@ -232,13 +241,45 @@ function wrap(child: NodeChildProcess, pid: number, merged: Socket | undefined):
   };
 }
 
+interface SharedInput {
+  readonly reader: Socket;
+  writer: ChildInput | undefined;
+}
+
+/** Keep the reader until the guest and all pending spawns have released their copies. */
+async function sharedInput(source: StdinSource): Promise<Result<SharedInput, HostError>> {
+  const pair = await socketPair(true);
+  if (!pair.ok) return pair;
+  const { child: reader, parent } = pair.value;
+  const shared: SharedInput = { reader, writer: input(parent) };
+  source.onGuestClose(() => {
+    reader.destroy();
+    // No child was started. Otherwise feedChild owns the writer.
+    shared.writer?.destroy();
+  });
+  return ok(shared);
+}
+
 /** Child processes through `child_process.spawn`. */
 export function nodeProcess(): ProcessPort {
+  const inputs = new WeakMap<StdinSource, ReturnType<typeof sharedInput>>();
   return {
     spawn: async (request: SpawnRequest) => {
       const file = lookup(request.program, request.cwd);
       if (!file.ok) {
         return file;
+      }
+      const stdin = request.stdio[0];
+      let source: SharedInput | undefined;
+      if (stdin.kind === 'pipe' && stdin.source !== undefined) {
+        const pending = inputs.get(stdin.source) ?? sharedInput(stdin.source);
+        inputs.set(stdin.source, pending);
+        const made = await pending;
+        if (!made.ok) {
+          inputs.delete(stdin.source);
+          return made;
+        }
+        source = made.value;
       }
       let pair: { child: Socket; parent: Socket } | undefined;
       if (request.stdio[2].kind === 'stdout') {
@@ -250,7 +291,7 @@ export function nodeProcess(): ProcessPort {
       }
       const shared = pair?.child;
       const stdio: StdioOptions = [
-        stdioOption(request.stdio[0], undefined),
+        stdioOption(stdin, source?.reader),
         stdioOption(request.stdio[1], shared),
         stdioOption(request.stdio[2], shared),
         ...request.extraFds,
@@ -278,7 +319,9 @@ export function nodeProcess(): ProcessPort {
         };
         const onSpawn = (): void => {
           child.off('error', onError);
-          resolve(ok(wrap(child, child.pid ?? 0, pair?.parent)));
+          const writer = source?.writer;
+          if (source !== undefined) source.writer = undefined;
+          resolve(ok(wrap(child, child.pid ?? 0, pair?.parent, writer)));
         };
         child.once('error', onError);
         child.once('spawn', onSpawn);

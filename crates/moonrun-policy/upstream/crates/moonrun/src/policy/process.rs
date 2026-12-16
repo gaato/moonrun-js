@@ -1,4 +1,4 @@
-// upstream: moonbitlang/moon@940aa18df6db921386e87e16fa94b84fa267864b crates/moonrun/src/policy/process.rs (rewrites: none)
+// upstream: moonbitlang/moon@454d7df791339b2ef343aaca29903cce401f665c crates/moonrun/src/policy/process.rs (rewrites: none)
 // moon: The build system and package manager for MoonBit.
 // Copyright (C) 2026 International Digital Economy Academy
 //

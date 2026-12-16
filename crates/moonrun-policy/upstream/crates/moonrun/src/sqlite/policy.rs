@@ -1,4 +1,4 @@
-// upstream: moonbitlang/moon@940aa18df6db921386e87e16fa94b84fa267864b crates/moonrun/src/sqlite/policy.rs (rewrites: std-os ×1, std-fs ×12)
+// upstream: moonbitlang/moon@454d7df791339b2ef343aaca29903cce401f665c crates/moonrun/src/sqlite/policy.rs (rewrites: std-os ×1, std-fs ×12)
 // moon: The build system and package manager for MoonBit.
 // Copyright (C) 2026 International Digital Economy Academy
 //
@@ -23,7 +23,7 @@ use std::ptr::{self, NonNull};
 
 use libsqlite3_sys as ffi;
 
-use crate::filesystem::HostFs;
+use crate::filesystem::{FsOperation, FsPath, HostFs};
 use crate::runtime::null_handle;
 
 /// Ensure the requested database and VFS are available in the MVP.
@@ -53,24 +53,24 @@ pub(super) fn ensure_valid_database(
     }
     let database = Path::new(filename);
     filesystem
-        .authorize_read(database.as_os_str())
+        .authorize(FsOperation::Read(FsPath::Cwd(database.as_os_str())))
         .map_err(|_| ffi::SQLITE_CANTOPEN)?;
     let parent = database
         .parent()
         .filter(|path| !path.as_os_str().is_empty());
     let parent = parent.unwrap_or_else(|| Path::new("."));
     filesystem
-        .authorize_read(parent.as_os_str())
+        .authorize(FsOperation::Read(FsPath::Cwd(parent.as_os_str())))
         .map_err(|_| ffi::SQLITE_CANTOPEN)?;
 
     if flags & (ffi::SQLITE_OPEN_READWRITE | ffi::SQLITE_OPEN_CREATE) != 0 {
         // A writable parent does not grant writes through a symlink whose
         // target lies outside the write rules.
         filesystem
-            .authorize_write(database.as_os_str())
+            .authorize(FsOperation::Write(FsPath::Cwd(database.as_os_str())))
             .map_err(|_| ffi::SQLITE_CANTOPEN)?;
         filesystem
-            .authorize_write(parent.as_os_str())
+            .authorize(FsOperation::Write(FsPath::Cwd(parent.as_os_str())))
             .map_err(|_| ffi::SQLITE_CANTOPEN)?;
     }
     Ok(())

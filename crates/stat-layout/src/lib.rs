@@ -1,65 +1,42 @@
-//! Test-only component: upstream `filesystem/job/stat.rs` (the generic stat layout),
-//! verbatim. `test/unit/stat-layout.test.ts` compares `src/kernel/fs-codec.ts` with it.
-#![allow(dead_code, unused_imports)]
-
-pub(crate) use ::os;
-
-// stat_pack does not query the OS; the upstream stdio helper still names
-// this error constructor even though dead-code elimination removes it.
-mod async_sys {
-    pub(crate) mod os_error {
-        pub(crate) mod stub {
-            pub(crate) fn get_enotsup() -> i32 { 95 }
-        }
-    }
-}
-
-/// The two items stat.rs names from async_host/mod.rs (OS-bound).
-mod async_host {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(crate) enum AsyncHostError {
-        Fault,
-        Inval,
-        Io,
-        Badf,
-        PermissionDenied,
-        Native(i32),
-    }
-    pub(crate) type AsyncHostResult<T> = Result<T, AsyncHostError>;
-}
-
-/// Stand-in for crate::resource (OS-bound): only what `run_fstatx_job`/`run_statx_job` name.
-mod resource {
-    use crate::async_host::{AsyncHostError, AsyncHostResult};
-
-    pub(crate) struct Fd(i32);
-
-    impl crate::os::fd::AsRawFd for Fd {
-        fn as_raw_fd(&self) -> i32 {
-            self.0
-        }
-    }
-
-    pub(crate) struct Resource;
-
-    impl Resource {
-        pub(crate) fn as_file(&self) -> AsyncHostResult<Fd> {
-            Err(AsyncHostError::Badf)
-        }
-    }
-}
+//! Test-only component. build.rs extracts the platform-independent pieces
+//! of moonrun's file metadata and stat encoder for comparison with TypeScript.
+#![allow(dead_code)]
 
 mod filesystem {
-    pub(crate) mod job {
-        #[path = "../../../upstream/crates/moonrun/src/filesystem/job/stat.rs"]
-        pub(crate) mod stat;
+    mod os {
+        pub(super) mod stat {
+            include!(concat!(env!("OUT_DIR"), "/stat_types.rs"));
+        }
+    }
+    mod metadata {
+        use super::os;
+        include!(concat!(env!("OUT_DIR"), "/kinds.rs"));
+    }
+    mod job {
+        use super::os::stat::{FileKind, StatTimestamp, StatValues};
+        use stat::{PackedStat, StatRequest};
 
-        use stat::{PackedStat, StatRequest, StatTimestamp, StatValues};
+        mod stat {
+            use super::super::{metadata::file_kind_code, os::stat};
+            use stat::StatValues;
+            #[derive(Debug)]
+            pub(super) enum AsyncHostError { Fault, Inval }
+            type AsyncHostResult<T> = Result<T, AsyncHostError>;
+            include!(concat!(env!("OUT_DIR"), "/pack.rs"));
+        }
 
-        /// job/mod.rs's errno reader, which stat.rs's syscall paths name; stat_pack
-        /// makes no syscall, so it is never reached.
-        fn last_native_error() -> crate::async_host::AsyncHostError {
-            crate::async_host::AsyncHostError::Io
+        fn kind(code: i64) -> FileKind {
+            match code {
+                1 => FileKind::Regular,
+                2 => FileKind::Directory,
+                3 => FileKind::Symlink,
+                4 => FileKind::Socket,
+                5 => FileKind::Pipe,
+                6 => FileKind::BlockDevice,
+                7 => FileKind::CharDevice,
+                8 => FileKind::Console,
+                _ => FileKind::Unknown,
+            }
         }
 
         /// `PackedStat::new(StatRequest::new(mask, capacity)?, values)`. `values` are 12 i64:
@@ -82,7 +59,7 @@ mod filesystem {
             let packed = PackedStat::new(
                 request,
                 StatValues {
-                    kind: has(0).then_some(v[0] as i32),
+                    kind: has(0).then(|| kind(v[0])),
                     size: has(1).then_some(v[1]),
                     device_id: has(2).then_some(v[2] as u64),
                     file_id: has(3).then_some(v[3] as u64),

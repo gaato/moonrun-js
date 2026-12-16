@@ -1,7 +1,12 @@
 // moonrun's command line, parsed by its own clap definition (crates/moonrun-cli: the
-// upstream `struct Commandline`), with the program name and version of moonrun-js (D5).
+// upstream `MoonrunCli`), with the program name and version of moonrun-js (D5).
+import { readFileSync } from 'node:fs';
+import { rustIoErrorText } from '../../abi/errno.ts';
 import { ComponentAbi, nulList, utf8 } from '../../components/abi.ts';
+import type { TestArgs } from '../../engine/run.ts';
+import { err, ok, type Result } from '../../ports/result.ts';
 import { CLI_URL, nodeComponentModule } from './components.ts';
+import { toHostError } from './fs.ts';
 
 export const PROGRAM = 'moonrun-js';
 
@@ -49,13 +54,46 @@ interface Parsed {
 
 const fromHex = (hex: string): Uint8Array => Uint8Array.from(Buffer.from(hex, 'hex'));
 
-/** Parses `argv` (raw bytes, without the program) like moonrun. */
-export function parseArgs(argv: readonly Uint8Array[], options: ParseOptions): Command | Exit {
+function cli(): ComponentAbi {
   const module = nodeComponentModule(CLI_URL);
   if (!module.ok) {
     throw new Error(module.error.message);
   }
-  const abi = new ComponentAbi(new WebAssembly.Instance(module.value, {}), 'cli');
+  return new ComponentAbi(new WebAssembly.Instance(module.value, {}), 'cli');
+}
+
+/** Only the leading @file is expanded. Do not expand guest or nested arguments. */
+export function expandResponseFile(
+  argv: readonly Uint8Array[],
+): Result<readonly Uint8Array[], string[]> {
+  const first = argv[0];
+  if (first === undefined || first.length < 2 || first[0] !== 64) return ok(argv);
+  const path = Buffer.from(first.subarray(1));
+  const context = `failed to read moonrun response file ${path.toString()}`;
+  let contents: Buffer;
+  try {
+    contents = readFileSync(path);
+  } catch (error) {
+    return err([context, rustIoErrorText(toHostError(error))]);
+  }
+  const abi = cli();
+  const status = abi.call('cli_response', contents);
+  if (status === 1) return err([context, 'stream did not contain valid UTF-8']);
+  if (status !== 0) return err([`invalid quoting in moonrun response file ${path.toString()}`]);
+  const words = JSON.parse(abi.resultText()) as string[];
+  return ok([...words.map((word) => Buffer.from(word)), ...argv.slice(1)]);
+}
+
+/** A selector consists of basenames and half-open ranges, in execution order. */
+export function parseTests(text: string): Result<TestArgs, string[]> {
+  const abi = cli();
+  if (abi.call('cli_tests', text) !== 0) return err(JSON.parse(abi.resultText()) as string[]);
+  return ok({ file_and_index: JSON.parse(abi.resultText()) as TestArgs['file_and_index'] });
+}
+
+/** Parses `argv` (raw bytes, without the program) like moonrun. */
+export function parseArgs(argv: readonly Uint8Array[], options: ParseOptions): Command | Exit {
+  const abi = cli();
   const color = (options.color.stdout ? 1 : 0) | (options.color.stderr ? 2 : 0);
   const code = abi.call('cli_parse', nulList([PROGRAM, ...argv]), PROGRAM, options.version, color);
   if (code !== -1) {

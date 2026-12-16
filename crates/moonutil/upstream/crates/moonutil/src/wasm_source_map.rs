@@ -1,4 +1,4 @@
-// upstream: moonbitlang/moon@940aa18df6db921386e87e16fa94b84fa267864b crates/moonutil/src/wasm_source_map.rs (rewrites: std-fs ×1)
+// upstream: moonbitlang/moon@454d7df791339b2ef343aaca29903cce401f665c crates/moonutil/src/wasm_source_map.rs (rewrites: std-fs ×1)
 // moon: The build system and package manager for MoonBit.
 // Copyright (C) 2026 International Digital Economy Academy
 //

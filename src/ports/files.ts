@@ -119,6 +119,8 @@ export interface FileWatch {
  * relative ones resolve against the host's working directory.
  */
 export interface AsyncFilePort {
+  /** Path relative to a held directory for an open or removal. Never use cwd as a fallback. */
+  pathAt(dir: HostFd, path: string): Result<string, HostError>;
   open(path: string, flags: OpenFlags): Promise<Result<HostFd, HostError>>;
   /** Opens without side effects for identity checks (`O_PATH` where the host has it). */
   openPath(path: string): Result<HostFd, HostError>;

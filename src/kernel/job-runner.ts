@@ -5,7 +5,7 @@ import type { StdioPort } from '../ports/stdio.ts';
 import { type AsyncError, BADF, INVAL, IO, native } from './errors.ts';
 import type { FileLocks, HostFile } from './file.ts';
 import { startFilesystemJob } from './fs-jobs.ts';
-import type { FilesystemPayload, Job } from './job.ts';
+import type { FileOperation, Job } from './job.ts';
 import { startNetworkJob } from './net-jobs.ts';
 import type { PipeEnd } from './pipe.ts';
 import { type ProcessEnvironment, startProcessJob } from './process-jobs.ts';
@@ -28,7 +28,7 @@ export interface JobEnvironment {
    * Host Filesystem authorization (moonrun `filesystem::Job::check_policy`), consulted
    * before a Filesystem Job touches the host; `undefined` allows it.
    */
-  authorize(payload: FilesystemPayload): AsyncError | undefined;
+  authorize(payload: FileOperation): AsyncError | undefined;
   /** Child processes, their policy and the bridges of their streams. */
   readonly processes: ProcessEnvironment;
 }
@@ -59,6 +59,14 @@ function thrownError(e: unknown): AsyncError {
 export function startJob(job: Job, env: JobEnvironment, done: () => void): Execution {
   job.succeed(0);
   const payload = job.payload;
+  if (payload.kind === 'stream-read' || payload.kind === 'stream-write') {
+    const denied = env.authorize(payload);
+    if (denied !== undefined) {
+      job.fail(denied);
+      done();
+      return FINISHED;
+    }
+  }
   switch (payload.kind) {
     case 'failed':
       job.fail(payload.error);

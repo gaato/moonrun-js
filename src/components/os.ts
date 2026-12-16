@@ -38,7 +38,8 @@ export interface OsBinding {
 }
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+// OS strings are values. A leading U+FEFF is part of the path, key or value.
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 const ENOENT = 2;
 const KIND: Readonly<Record<PathKind, number>> = { other: 0, file: 1, dir: 2, symlink: 3 };
 

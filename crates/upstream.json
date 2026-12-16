@@ -1,9 +1,13 @@
 {
   "$comment": "Upstream moon files compiled into the wasm components (docs/reuse.md). scripts/sync-upstream.ts extracts each `path` at the moon pin (scripts/upstream.ts) into crates/<crate>/upstream/<path>, applies `rewrites` (the only allowed edits) and checks the per-file hit counts, copies `stubs`, scans for OS calls the rewrites cannot reach, and aligns crates/Cargo.lock with moon's Cargo.lock. Counts cover the whole file, test modules included.",
   "rewrites": {
-    "stdio-reexport": {
-      "from": "pub\\(crate\\) use job::\\{Job, stdio_kind\\};",
-      "to": "pub(crate) use job::{Job, WasiCheck, check_wasi};"
+    "host-handles": {
+      "from": "(?:^|\\n)(?:mod (?:directory|resource);|pub\\(crate\\) use directory::Directory;)(?=\\n)",
+      "to": ""
+    },
+    "std-fs-module": {
+      "from": "\\buse std::fs;",
+      "to": "use crate::os::fs;"
     },
     "std-os": {
       "from": "\\bstd::os::(unix|fd)::",
@@ -36,9 +40,23 @@
     "serde-os-string-base": {
       "from": "\\bbase: OsString\\b",
       "to": "#[serde(with = \"crate::os_serde\")] base: OsString"
+    },
+    "zoneinfo-file": {
+      "from": "\\bresolved\\.is_file\\(\\)",
+      "to": "crate::os::path::is_file(resolved)"
     }
   },
   "files": [
+    {
+      "crate": "moonutil",
+      "path": "crates/moonutil/src/moon_pkg/cfg.rs",
+      "rewrites": {}
+    },
+    {
+      "crate": "moonutil",
+      "path": "crates/moonutil/src/moon_pkg/lower.rs",
+      "rewrites": {}
+    },
     {
       "crate": "moonutil",
       "path": "crates/moonutil/src/moon_pkg/mod.rs",
@@ -112,7 +130,7 @@
       "crate": "moonrun-policy",
       "path": "crates/moonrun/src/policy/fs.rs",
       "rewrites": {
-        "std-fs": 8
+        "std-fs": 7
       }
     },
     {
@@ -164,25 +182,47 @@
     },
     {
       "crate": "moonrun-policy",
-      "path": "crates/moonrun/src/filesystem/mod.rs",
+      "path": "crates/moonrun/src/filesystem/authorization/mod.rs",
+      "rewrites": {}
+    },
+    {
+      "crate": "moonrun-policy",
+      "path": "crates/moonrun/src/filesystem/authorization/grant.rs",
+      "rewrites": {}
+    },
+    {
+      "crate": "moonrun-policy",
+      "path": "crates/moonrun/src/filesystem/authorization/path.rs",
       "rewrites": {
-        "stdio-reexport": 1
+        "std-fs": 4
       }
     },
     {
       "crate": "moonrun-policy",
-      "path": "crates/moonrun/src/filesystem/grant.rs",
+      "path": "crates/moonrun/src/filesystem/authorization/policy.rs",
+      "rewrites": {}
+    },
+    {
+      "crate": "moonrun-policy",
+      "path": "crates/moonrun/src/filesystem/authorization/system_reads.rs",
       "rewrites": {
-        "std-fs": 1
+        "std-os": 2,
+        "std-fs": 9,
+        "zoneinfo-file": 1
       }
     },
     {
       "crate": "moonrun-policy",
-      "path": "crates/moonrun/src/filesystem/host.rs",
+      "path": "crates/moonrun/src/filesystem/host/mod.rs",
       "rewrites": {
-        "std-os": 10,
-        "std-fs": 32,
-        "std-fs-io-module": 1
+        "host-handles": 3
+      }
+    },
+    {
+      "crate": "moonrun-policy",
+      "path": "crates/moonrun/src/filesystem/host/path.rs",
+      "rewrites": {
+        "std-fs-module": 1
       }
     },
     {
@@ -213,12 +253,32 @@
       "$comment": "Only the clap definition is compiled (crates/moonrun-cli/build.rs cuts it out), so the file is not scanned."
     },
     {
+      "crate": "moonrun-cli",
+      "path": "crates/moonrun/src/engine.rs",
+      "rewrites": {},
+      "compiledItem": "impl std::str::FromStr for TestArgs",
+      "$comment": "The CLI build extracts TestArgs and its parser. The native engine stays outside the Wasm component."
+    },
+    {
       "crate": "stat-layout",
       "path": "crates/moonrun/src/filesystem/job/stat.rs",
-      "rewrites": {
-        "std-os": 7,
-        "std-fs": 4
-      }
+      "rewrites": {},
+      "compiledItem": "struct PackedStat",
+      "$comment": "build.rs keeps the field definitions, type codes and wire format. Native metadata queries stay in the host."
+    },
+    {
+      "crate": "stat-layout",
+      "path": "crates/moonrun/src/filesystem/os/stat.rs",
+      "rewrites": {},
+      "compiledItem": "struct StatValues",
+      "$comment": "build.rs keeps the field definitions, type codes and wire format. Native metadata queries stay in the host."
+    },
+    {
+      "crate": "stat-layout",
+      "path": "crates/moonrun/src/filesystem/metadata/mod.rs",
+      "rewrites": {},
+      "compiledItem": "fn file_kind_code",
+      "$comment": "build.rs keeps the field definitions, type codes and wire format. Native metadata queries stay in the host."
     }
   ],
   "stubs": [
@@ -231,6 +291,21 @@
       "crate": "moonrun-policy",
       "path": "crates/moonrun/src/filesystem/os.rs",
       "$comment": "filesystem/mod.rs declares `mod os;`; the real module runs handle-relative OS calls. moonrun-js's hosts perform them, so every mechanism here fails as unsupported."
+    },
+    {
+      "crate": "moonrun-policy",
+      "path": "crates/moonrun/src/filesystem/mod.rs",
+      "$comment": "The browser and Node provide filesystem resources through the kernel. Expose the upstream authorizer and path operations to the ABI."
+    },
+    {
+      "crate": "moonrun-policy",
+      "path": "crates/moonrun/src/filesystem/host/temp_dir.rs",
+      "$comment": "Native temporary directories are provided by the TypeScript kernel."
+    },
+    {
+      "crate": "moonrun-policy",
+      "path": "crates/moonrun/src/filesystem/host/remove_tree.rs",
+      "$comment": "The JS host has path operations rather than native directory handles. Authorize the entries before recursive removal."
     }
   ],
   "lockExceptions": {}

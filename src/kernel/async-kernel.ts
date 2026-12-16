@@ -20,7 +20,7 @@ import {
 import { lockOwner } from './fs-jobs.ts';
 import { type Handle, Handles, HostKeys } from './handles.ts';
 import { Inotify } from './inotify.ts';
-import type { FilesystemPayload, JobPayload } from './job.ts';
+import type { FileOperation, JobPayload } from './job.ts';
 import { KernelNetwork, type NetworkRequest } from './network.ts';
 import { makePipe } from './pipe.ts';
 import { Poller } from './poller.ts';
@@ -46,7 +46,7 @@ export interface AsyncKernelOptions {
    * Host Filesystem authorization of a Filesystem Job before it runs (the seam for
    * `--policy`); allows everything when absent.
    */
-  readonly authorizeFilesystem?: (payload: FilesystemPayload) => AsyncError | undefined;
+  readonly authorizeFilesystem?: (payload: FileOperation) => AsyncError | undefined;
   /** Sockets. */
   readonly net: NetPort;
   /** Name resolution for getaddrinfo Jobs. */

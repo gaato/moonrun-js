@@ -5,7 +5,7 @@ import { PolicyComponent } from '../../domains/policy/component.ts';
 import { POLICY_URL } from '../../domains/policy/policy-url.ts';
 import { compileBytes } from '../../engine/load.ts';
 import { type RunOutcome, run, type TestArgs } from '../../engine/run.ts';
-import { colorEnabled, parseArgs } from './cli-args.ts';
+import { colorEnabled, expandResponseFile, parseArgs, parseTests } from './cli-args.ts';
 import { nodeComponentModule, nodeDiagnostics } from './components.ts';
 import { nodeHost } from './index.ts';
 import { takeInheritedPolicy } from './policy-loader.ts';
@@ -118,7 +118,9 @@ async function main(argv: readonly string[]): Promise<number> {
   if (!inherited.ok) {
     fail(inherited.error.chain);
   }
-  const command = parseArgs(rawArgs(argv.length) ?? argv.map((a) => Buffer.from(a)), {
+  const expanded = expandResponseFile(rawArgs(argv.length) ?? argv.map((a) => Buffer.from(a)));
+  if (!expanded.ok) fail(expanded.error);
+  const command = parseArgs(expanded.value, {
     version: `${VERSION} (${COMPAT})`,
     color: {
       stdout: colorEnabled(process.stdout.isTTY === true, process.env),
@@ -164,18 +166,16 @@ async function main(argv: readonly string[]): Promise<number> {
   if (path.extname(name) !== '.wasm') {
     fail(['Unsupported file type']);
   }
-  let testArgs: TestArgs | undefined;
-  if (command.testArgs !== undefined) {
-    try {
-      testArgs = JSON.parse(command.testArgs) as TestArgs;
-    } catch (e) {
-      fail([e instanceof Error ? e.message : String(e)]);
-    }
-  }
   const bytes = new Uint8Array(readFileSync(rawPath));
   const loaded = compileBytes(bytes, name, nodeDiagnostics());
   if (!loaded.ok) {
     fail(loaded.error.chain);
+  }
+  let testArgs: TestArgs | undefined;
+  if (command.testArgs !== undefined) {
+    const selection = parseTests(command.testArgs);
+    if (!selection.ok) fail(selection.error);
+    testArgs = selection.value;
   }
   const host = nodeHost({ currentExe: rustAbsolute(rawPath) });
   // moonrun `Runtime::new`: the inherited ceiling intersected with the selected policy.

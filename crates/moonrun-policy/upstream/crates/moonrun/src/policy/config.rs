@@ -1,4 +1,4 @@
-// upstream: moonbitlang/moon@940aa18df6db921386e87e16fa94b84fa267864b crates/moonrun/src/policy/config.rs (rewrites: std-fs ×9)
+// upstream: moonbitlang/moon@454d7df791339b2ef343aaca29903cce401f665c crates/moonrun/src/policy/config.rs (rewrites: std-fs ×9)
 // moon: The build system and package manager for MoonBit.
 // Copyright (C) 2026 International Digital Economy Academy
 //
@@ -94,8 +94,7 @@ impl PolicyConfig {
                         path.display()
                     )
                 })?;
-            return permission
-                .deserialize()
+            return serde_json_lenient::from_value(permission)
                 .with_context(|| format!("invalid .mbtx permission in `{}`", path.display()));
         }
 
@@ -233,7 +232,7 @@ fn main {}
     }
 
     #[test]
-    fn parses_legacy_policy_with_a_shebang() {
+    fn rejects_comment_only_policy_with_a_shebang() {
         let tmp = tempfile::tempdir().unwrap();
         let policy_file = tmp.path().join("script.mbtx");
         crate::os::fs::write(
@@ -249,10 +248,11 @@ fn main {}
 "#,
         )
         .unwrap();
-        let config = PolicyConfig::from_file(&policy_file).unwrap();
-        assert_eq!(
-            config.env.unwrap().set.get("APP_ENV").map(String::as_str),
-            Some("legacy")
+        let error = PolicyConfig::from_file(&policy_file).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("has no `permission` front matter")
         );
     }
 

@@ -14,8 +14,8 @@ MoonBit の `moonrun`（toolchain 同梱の wasm ランナー、Rust + V8）を 
 
 ## 確定する設計判断（後戻りしにくいもの）
 
-1. **互換の基準は installed moonrun `0.1.20261104 (940aa18)`**。生成・参照は `upstream/moon`・`upstream/async`（shallow submodule、gitlink が pin）で commit を固定し、読み出しは `scripts/upstream.ts` に集約する。main の更新と互換対象を区別し、同じソース・バイナリで比較するため。
-2. **常に Linux として振る舞う**: `get_platform`=Linux、`is_windows`=0。errno / strerror / `EAI_*` / sockaddr / stat 構造体は固定の Linux テーブル（`os.constants` は使わない）。`*/windows`・macOS 専用の "fake" import は呼ばれたら throw するスタブ。
+1. **互換の基準は installed moonrun `0.1.20261207 (454d7df)`**。生成・参照は `upstream/moon`・`upstream/async`（shallow submodule、gitlink が pin）で commit を固定し、読み出しは `scripts/upstream.ts` に集約する。main の更新と互換対象を区別し、同じソース・バイナリで比較するため。
+2. **常に Linux として振る舞う**: `get_platform`=Linux、`is_windows`=0。errno / strerror / `EAI_*` / sockaddr / stat 構造体は固定の Linux テーブル（`os.constants` は使わない）。OS 固有の import は Linux 版の本家に合わせる。例えば `time/windows/*` は ENOTSUP を返す。
 3. **JSPI 必須**。Asyncify・Worker+Atomics の代替経路は作らない（ポート interface は `T | Promise<T>` にしておき将来の余地だけ残す）。対象は Node ≥ 24、Deno、Bun、現行ブラウザ。Node 22 は切る。
 4. **仮想カーネルは JS が持つ**: WASI も `node:wasi` を使わず自前、ハンドル・poller・スレッドプール・パイプは TS の状態機械。
 5. **TLS は rustls を wasm にしたもの**をホスト内の第 2 インスタンスとして同期で駆動（§TLS）。
@@ -25,7 +25,7 @@ MoonBit の `moonrun`（toolchain 同梱の wasm ランナー、Rust + V8）を 
 ## アーキテクチャ
 
 ```
-CLI (hosts/node/cli.ts)    `--version` は `moonrun-js <版> (compat moonrun 0.1.20261104 940aa18)` 形式。argv（moon の実際の呼び方: [--test-args J] [--policy P [--policy-source-dir D]] <wasm> -- args）、--stack-size 時の再 exec、シグナル、exit
+CLI (hosts/node/cli.ts)    `--version` は `moonrun-js <版> (compat moonrun 0.1.20261207 454d7df)` 形式。argv（moon の実際の呼び方: [--test-args FILE:START-END,.../FILE:...] [--policy P [--policy-source-dir D]] <wasm> -- args）、--stack-size 時の再 exec、シグナル、exit
 Engine / Run (engine/)     bytes|Module の読込、import 構築、JSPI 包み、テストドライバ、終了セル、結果分類、診断
 ABI 層 (abi/)              ゲストから見える数値・文字列をすべてここで決める: ptr/len/BigInt ハンドル、-1+errno、番兵、Linux 構造体、moonrun と同一のエラーテキスト
 Kernel + Domains           kernel: HandleTable, Resource, Poller, ThreadPool/Job/Worker, CompletionSource, Pipe, Signals, Termination
@@ -200,14 +200,14 @@ CI は part 1 で追加済み（push/PR の型・lint・unit・Node wasm-gc smok
 - **unit（vitest, Node）**: ABI エンコーダ、Linux errno/strerror 表、ChaCha12 と gen_range のベクタ（本家から負の seed を含めて採取）、demangle（`demangle.rs` のテストから移植）、source map、スタック解析（V8/JSC/SM の `.stack` 実例）、カーネル状態機械（edge、再 arm、キャンセル表、パイプ EOF/EPIPE）を偽ポートで。
 - **`.wat` fixture**（`wasm-tools parse` でテスト時に組み立て、`.wasm` はコミットしない）: start 中の import、未知 import、各 trap、exception tag、import 中の memory.grow、js-string、start 中 / `_start` 中の exit。
 - **MoonBit fixture**: `test/fixtures/mbt/<case>/` を pin した moon でビルド（`_build/` は gitignore、内容ハッシュでキャッシュ）。`$MR/tests/test_cases/*.in` を移植。
-- **差分ランナー `scripts/difftest.ts`**: `(wasm, argv, stdin, env, cwd, policy)` を本家 `moonrun` と `moonrun-js` で実行し `{stdout, stderr, exit}` を比較（一時パス・時刻・pid・TLS エラー文言を正規化）、JSON レポート。
+- **差分ランナー `scripts/difftest.ts`**: `(wasm, argv, stdin, env, cwd, policy)` を本家 `moonrun` と `moonrun-js` で実行し `{stdout, stderr, exit}` を比較（一時パスと D1 を揃える。pid と同じ数値がクロージャの stamp や出力に現れるため、数値の一律置換はしない）、JSON レポート。
 - **スイートランナー `scripts/suite.ts`**: core / x / async を repo 内の gitignore 済みディレクトリ（`.cache/upstream/`）に pin した commit で別途 shallow clone し（`~/ghq/github.com/moonbitlang/*` の作業 clone は触らない）、そこで `MOONRUN_OVERRIDE=… moon test --target wasm|wasm-gc`、本家で記録したベースラインと per-test 比較。
 - **CI（GitHub Actions）**: PR では lint・型・unit・Node の core wasm-gc スモーク。nightly で {Node 24, 26, Deno, Bun} × {core wasm/wasm-gc, async, スキル}。
 - **上流追従**: `scripts/check-async-surface.ts` が pin と最新 main の async `*.wasm.mbt` の import が生成表に揃っているか検査。nightly で `git log <pin>..origin/main -- crates/moonrun` を見て新規があれば issue。pin 更新はスイートが通ってから。
 
 ## ツール
 
-mise（node 24/26, deno, bun, pnpm, rust + wasm32-unknown-unknown, wasm-tools, binaryen, moonup で moon を pin）、pnpm 10（単一パッケージ）、TypeScript（`erasableSyntaxOnly`。開発中は Node の型ストリップで `src` を直接実行、型検査は `tsc --noEmit`）、tsdown（ESM + d.ts、エントリ core/node/cli、P7 で browser）、TLS wasm は `new URL('./tls-engine.wasm', import.meta.url)` で読む、vitest + fast-check、Biome、dependency-cruiser（層の依存方向）。npm `moonrun-js`（`engines.node >= 24`）。jj colocated、main 直 push。AGENTS.md は短く、この計画と spikes.md を指すだけ。
+mise（node 24/26, deno, bun, pnpm, rust + wasm32-unknown-unknown, wasm-tools, binaryen, moonup で moon を pin）、pnpm 12（単一パッケージ）、TypeScript（`erasableSyntaxOnly`。開発中は Node の型ストリップで `src` を直接実行、型検査は `tsc --noEmit`）、tsdown（ESM + d.ts、エントリ core/node/cli、P7 で browser）、TLS wasm は `new URL('./tls-engine.wasm', import.meta.url)` で読む、vitest + fast-check、Biome、dependency-cruiser（層の依存方向）。npm `moonrun-js`（`engines.node >= 24`）。jj colocated、main 直 push。AGENTS.md は短く、この計画と spikes.md を指すだけ。
 
 ## 主なリスク
 

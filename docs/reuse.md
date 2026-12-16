@@ -4,6 +4,22 @@
 
 ## 決定
 
+2026-12-16 の基準は MoonBit 1.0 RC2 の moon
+`454d7df791339b2ef343aaca29903cce401f665c`（moonrun `0.1.20261207`）。
+CLI は clap 定義に加え、上流の `TestArgs` と範囲の解析をビルド時に取り出す。
+先頭の `@file` はホストで読み、引数の分割は Rust 側で shlex を使う。
+テスト結果では message に加えて outcome も比較する。
+
+ファイルの権限判定は上流の `filesystem/authorization` と
+`filesystem/host` を使う。TS のジョブを `filesystem/job/runner.rs` に
+対応する操作へ変換し、open が取得した読み書きの権限をハンドルと保持する。
+改名後に元のパスから権限を計算し直さないためである。環境変数と作業ディレクトリの
+async import も Run 内の同じ環境を使う。詳細は
+[WIRING.md](../src/domains/policy/WIRING.md) を参照。
+Cargo の共通依存はこの pin の lockfile に揃え、
+`scripts/sync-upstream.ts --check` と `scripts/build-wasm.ts --check`
+で取得元と生成物の両方を検査する。
+
 2026-11-07: 流用元を moon `940aa18df6db921386e87e16fa94b84fa267864b`
 （moonrun `0.1.20261104`）へ更新した。上流は policy を構築・継承・転送
 （`source.rs`・`transfer.rs`）に分け、Host Filesystem を `filesystem/{grant,host}.rs`

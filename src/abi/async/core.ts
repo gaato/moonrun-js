@@ -1,7 +1,10 @@
+import type { AsyncError } from '../../kernel/errors.ts';
 import { NULL_HANDLE } from '../../kernel/handles.ts';
+import type { Result } from '../../ports/result.ts';
 import type { ImportFamily } from '../context.ts';
 import { fn } from '../define.ts';
 import { LINUX_ERRNO } from '../errno.ts';
+import { errnoOf, guest } from './env.ts';
 
 /** Bytes as one char per byte, so path splitting on `/` works on non-UTF-8 paths. */
 function latin1(bytes: Uint8Array): string {
@@ -46,7 +49,48 @@ export const moonbitlangCore: ImportFamily = (ctx) => {
     return kernel.cBuffers.insert(buffer);
   };
   const exe = (): Uint8Array | undefined => ctx.host.platform.currentExe;
+  // Unlike current_exe, the new core environment imports publish an exact
+  // snapshot without a terminator. Only handle-returning imports set errno.
+  const snapshot = (result: Result<Uint8Array, AsyncError>): bigint => {
+    if (result.ok) return kernel.cBuffers.insert(result.value);
+    kernel.errno = errnoOf(result.error);
+    return NULL_HANDLE;
+  };
+  const mutate = (operation: () => Result<void, AsyncError>): number => {
+    const result = guest(operation);
+    if (!result.ok) return errnoOf(result.error);
+    return result.value.ok ? 0 : errnoOf(result.value.error);
+  };
+  const memory = ctx.memory;
+  const windowsTime = () => (memory.bound ? LINUX_ERRNO.ENOTSUP : LINUX_ERRNO.EFAULT);
   return {
+    'env/current_dir': fn([], 'u64', () => snapshot(ctx.policy().cwdBytes())),
+    'env/get_env_var': fn(['u32', 'u32'], 'u64', (ptr, len) => {
+      const key = guest(() => memory.view(ptr, len));
+      return snapshot(key.ok ? ctx.policy().envBytes(key.value) : key);
+    }),
+    'env/set_env_var': fn(['u32', 'u32', 'u32', 'u32'], 'i32', (kp, kl, vp, vl) =>
+      mutate(() => ctx.policy().changeEnv(memory.view(kp, kl), memory.view(vp, vl))),
+    ),
+    'env/unset_env_var': fn(['u32', 'u32'], 'i32', (ptr, len) =>
+      mutate(() => ctx.policy().changeEnv(memory.view(ptr, len))),
+    ),
+    // moonrun registers these symbols on Unix, where the implementation
+    // returns ENOTSUP after the registry has acquired the guest memory.
+    'time/windows/get_dynamic_time_zone_information': fn(['u32'], 'i32', windowsTime),
+    'time/windows/get_time_zone_metadata': fn(['u64', 'u32', 'u32'], 'i32', windowsTime),
+    'time/windows/get_current_time_zone_rule': fn(['u64', 'u32'], 'i32', windowsTime),
+    'time/windows/get_dynamic_time_zone_information_effective_years': fn(
+      ['u64', 'u32'],
+      'i32',
+      windowsTime,
+    ),
+    'time/windows/get_time_zone_information_for_year': fn(
+      ['u64', 'u32', 'u32'],
+      'i32',
+      windowsTime,
+    ),
+    'time/windows/free_time_zone': fn(['u64'], 'i32', () => LINUX_ERRNO.ENOTSUP),
     'env/current_exe': fn([], 'u64', () => pathHandle(exe())),
     'env/current_exe_dir': fn([], 'u64', () => {
       const path = exe();

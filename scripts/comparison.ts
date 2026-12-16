@@ -43,6 +43,49 @@ export function unorderedResults(stdout: string): string {
   return `${rest}\0${records.sort().join('\n')}\0${artifacts.sort().join('')}`;
 }
 
+/** Rust's main thread id is the runner PID. The same digits elsewhere may be guest data. */
+export function rustPanicHeader(stderr: string, pid: number): string {
+  return stderr.replace(
+    /^thread 'main' \((\d+)\) panicked at crates\/moonrun\//gm,
+    (header, id: string) =>
+      id === String(pid) ? "thread 'main' (<pid>) panicked at crates/moonrun/" : header,
+  );
+}
+
+/** D3 in the three CLI fixtures that report a panic on stdout. Keep the raw difference. */
+export function isJscPanicDifference(id: string, reference: string, actual: string): boolean {
+  const fixtures = new Map<string, [string, number, string, number]>([
+    ['stack/test-block-closure', ['main.mbt', 2, 'Error', 9]],
+    ['stack/test-block-method', ['main.mbt', 1, 'Error', 8]],
+    ['outcomes/test-execute-trap', ['main_test.mbt', 0, 'RuntimeError: unreachable', 1]],
+  ]);
+  const fixture = fixtures.get(id);
+  if (!fixture) return false;
+  const [file, index, title, depth] = fixture;
+  const original = reference.split('\n');
+  const observed = actual.split('\n');
+  if (original.length !== observed.length) return false;
+  const changed = original.filter((line, i) => line !== observed[i]);
+  const line = changed[0];
+  if (changed.length !== 1 || line === undefined) return false;
+  const result = (message: string) =>
+    JSON.stringify({ type: 'result', file, index, message, outcome: 'panic' });
+  try {
+    const { message } = JSON.parse(line) as { message: string };
+    if (typeof message !== 'string' || line !== result(message)) return false;
+    const [first, ...frames] = message.split('\n');
+    const location = /^ {4}at (?:.+ \()?wasm:\/\/wasm\/<D1>:wasm-function\[\d+\]:0x[0-9a-f]+\)?$/;
+    if (first !== title || frames.length !== depth || !frames.every((f) => location.test(f))) {
+      return false;
+    }
+    return (
+      actual === reference.replace(line, () => result(title + '\n    at unknown'.repeat(depth)))
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** D3: unavailable JSC frame names/locations; applies to stderr only. */
 export function jscStderr(stderr: string): string {
   return stderr

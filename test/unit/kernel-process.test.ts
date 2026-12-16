@@ -219,6 +219,47 @@ describe('process Jobs', () => {
 });
 
 describe('child pipe bridges', () => {
+  it('preserves unread stdin across successive children sharing the same pipe', async () => {
+    const port = nodeProcess();
+    const children = new Children();
+    const [reader, writer] = makePipe(false, false);
+    const run = async (program: string, ...args: string[]): Promise<string> => {
+      const result = await port.spawn({
+        program,
+        argv: [program, ...args],
+        env: [],
+        cwd: undefined,
+        stdio: [{ kind: 'pipe', source: reader }, { kind: 'pipe' }, { kind: 'inherit' }],
+        extraFds: [],
+      });
+      if (!result.ok) throw new Error(result.error.code);
+      const child = result.value;
+      if (child.stdin) feedChild(children, reader, child.stdin);
+      const output = child.stdout;
+      if (!output) throw new Error('missing stdout');
+      const chunks: Uint8Array[] = [];
+      output.onData((bytes) => chunks.push(bytes));
+      const [status] = await Promise.all([
+        new Promise<ChildExit>((resolve) => child.onExit(resolve)),
+        new Promise<void>((resolve) => output.onEnd(resolve)),
+      ]);
+      expect(status).toEqual({ kind: 'exited', code: 0 });
+      return Buffer.concat(chunks).toString();
+    };
+    try {
+      writer.write(new TextEncoder().encode('first\nsecond\n'));
+      writer.release();
+      expect(await run('/bin/true')).toBe('');
+      // Read exactly six bytes. The next child inherits the same open file description.
+      expect(await run('/bin/sh', '-c', 'dd bs=1 count=6 2>/dev/null')).toBe('first\n');
+      expect(await run('/bin/cat')).toBe('second\n');
+      expect(await run('/bin/cat')).toBe('');
+    } finally {
+      reader.release();
+      children.teardown();
+    }
+  });
+
   it('pauses a child output until the full kernel pipe drains', () => {
     const [reader, writer] = makePipe(true, true);
     const children = new Children();

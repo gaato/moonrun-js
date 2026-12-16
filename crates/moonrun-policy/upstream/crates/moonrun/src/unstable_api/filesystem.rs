@@ -1,4 +1,4 @@
-// upstream: moonbitlang/moon@940aa18df6db921386e87e16fa94b84fa267864b crates/moonrun/src/unstable_api/filesystem.rs (rewrites: std-os ×2, std-fs ×16)
+// upstream: moonbitlang/moon@454d7df791339b2ef343aaca29903cce401f665c crates/moonrun/src/unstable_api/filesystem.rs (rewrites: std-os ×2, std-fs ×16)
 // moon: The build system and package manager for MoonBit.
 // Copyright (C) 2026 International Digital Economy Academy
 //
@@ -355,7 +355,7 @@ mod tests {
     use std::{ffi::OsStr, path::PathBuf};
 
     fn host_fs(policy: Option<Policy>, environment: Arc<Env>) -> HostFs {
-        HostFs::new(
+        HostFs::with_policy(
             policy.as_ref().map(Policy::filesystem),
             environment,
             Arc::new(WorkingDirectory::Ambient),
@@ -372,7 +372,7 @@ mod tests {
         let lossy_directory = PathBuf::from(directory.to_string_lossy().into_owned());
         crate::os::fs::create_dir(&lossy_directory).unwrap();
         crate::os::fs::write(lossy_directory.join("wrong.txt"), []).unwrap();
-        let host = HostFs::new(
+        let host = HostFs::with_policy(
             None,
             Arc::new(Env::ambient()),
             Arc::new(WorkingDirectory::Fixed(directory)),
@@ -397,7 +397,7 @@ mod tests {
         crate::os::fs::create_dir(&lossy_directory).unwrap();
         crate::os::fs::write(directory.join("expected.txt"), []).unwrap();
         crate::os::fs::write(lossy_directory.join("wrong.txt"), []).unwrap();
-        let host = HostFs::new(
+        let host = HostFs::with_policy(
             None,
             Arc::new(Env::ambient()),
             Arc::new(WorkingDirectory::Fixed(directory)),

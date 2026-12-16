@@ -14,7 +14,8 @@ import { exceptionLines } from './stack.ts';
 
 /** Test selection passed by `moon test` (`--test-args`). Ranges are half-open. */
 export interface TestArgs {
-  readonly package: string;
+  /** Older library callers may still supply this. RC2 selects by file and index. */
+  readonly package?: string;
   readonly file_and_index: ReadonlyArray<
     readonly [string, ReadonlyArray<{ readonly start: number; readonly end: number }>]
   >;
@@ -307,6 +308,7 @@ export async function run(
                 file,
                 index,
                 message: outcome.diagnostic,
+                outcome: 'panic',
               });
               stdio.writeStdoutText(`${TEST_RESULT_BEGIN}${result}\n${TEST_RESULT_END}`);
             }

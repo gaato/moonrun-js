@@ -141,7 +141,10 @@ describe('local relay protocol and browser NetPort', () => {
       if (!r.ok) throw new Error(JSON.stringify(r.error));
       offset += r.value;
     }
-    expect(received).toEqual(payload);
+    // A deep comparison enumerates half a million properties and can exhaust
+    // the test timeout after the last read. Report the first differing byte.
+    expect(offset).toBe(payload.length);
+    expect(received.findIndex((byte, i) => byte !== payload[i])).toBe(-1);
   });
   it('does not treat peer FIN as a reset and flushes a graceful close', async () => {
     let received = 0;

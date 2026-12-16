@@ -10,6 +10,8 @@ description = "moonrun's clap command line definition for moonrun-js"
 crate-type = ["cdylib"]
 
 [dependencies]
+anyhow = { workspace = true }
+shlex = "1.3.0"
 os = { path = "../os" }
 clap = { workspace = true }
 serde_json = { workspace = true }

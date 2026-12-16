@@ -4,3 +4,8 @@
 pub fn tempfile() -> std::io::Result<os::MemFile> {
     Ok(os::MemFile::default())
 }
+
+// An in-memory transfer never creates a host file in the chosen directory.
+pub fn tempfile_in(_dir: &std::path::Path) -> std::io::Result<os::MemFile> {
+    tempfile()
+}

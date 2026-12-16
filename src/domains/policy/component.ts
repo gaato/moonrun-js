@@ -1,13 +1,21 @@
 // One Run's sandbox policy, environment and Host Filesystem, from the moonrun-policy
 // component (crates/moonrun-policy: upstream policy/**, runtime/environment*.rs,
-// runtime/working_directory.rs, filesystem/{mod,grant,host}.rs and
-// unstable_api/filesystem.rs, verbatim). The component decides
+// runtime/working_directory.rs, filesystem/{authorization,host}/ and
+// unstable_api/filesystem.rs, with the rewrites in crates/upstream.json). The component decides
 // and renders moonrun's texts; it reaches the OS only through the capabilities given at
 // construction (crates/os). See WIRING.md for where each check is consulted.
 import { ComponentAbi, nulList, utf8 } from '../../components/abi.ts';
 import { type OsBinding, type OsCapabilities, osImports } from '../../components/os.ts';
-import { type AsyncError, BADF, FAULT, INVAL, IO, PERMISSION_DENIED } from '../../kernel/errors.ts';
-import type { FilesystemPayload } from '../../kernel/job.ts';
+import {
+  type AsyncError,
+  BADF,
+  FAULT,
+  INVAL,
+  IO,
+  native,
+  PERMISSION_DENIED,
+} from '../../kernel/errors.ts';
+import type { FileOperation } from '../../kernel/job.ts';
 import { encodeSockaddr } from '../../kernel/net-codec.ts';
 import type { NetworkRequest } from '../../kernel/network.ts';
 import type { Resource } from '../../kernel/resource.ts';
@@ -157,6 +165,25 @@ export class PolicyComponent {
     };
   }
 
+  // Core's byte-oriented environment shares the same Env as the legacy imports.
+  // In particular, the empty string is a valid result, distinct from absence.
+  envBytes(key: Uint8Array): Result<Uint8Array, AsyncError> {
+    return this.#abi.call('env_get', key) === 1 ? ok(this.#abi.result()) : err(native('ENOENT'));
+  }
+
+  changeEnv(key: Uint8Array, value?: Uint8Array): Result<void, AsyncError> {
+    const code =
+      value === undefined
+        ? this.#abi.call('env_unset', key)
+        : this.#abi.call('env_set', key, value);
+    return code === 0 ? ok(undefined) : err(INVAL);
+  }
+
+  cwdBytes(): Result<Uint8Array, AsyncError> {
+    const error = hostError(this.#abi.call('core_current_dir'));
+    return error === undefined ? ok(this.#abi.result()) : err(error);
+  }
+
   // ----- Host Filesystem: `__moonbit_fs_unstable` -----
 
   #legacy<T>(code: number, value: () => T): FsOutcome<T> {
@@ -258,8 +285,8 @@ export class PolicyComponent {
 
   // ----- Host Filesystem authorization of the async Filesystem Jobs -----
 
-  /** moonrun `Job::check_policy`, consulted right before the Job runs. */
-  checkJob(payload: FilesystemPayload): AsyncError | undefined {
+  /** Authorize the operation just before dispatch. Retain grants only on opens. */
+  checkJob(payload: FileOperation): AsyncError | undefined {
     const check = (
       kind: number,
       scalars: readonly [number, number, number, number],
@@ -275,7 +302,7 @@ export class PolicyComponent {
           kind,
           a,
           b,
-          c,
+          resource?.kind === 'file' ? resource.file.grant : c,
           d,
           path ?? new Uint8Array(0),
           path2 ?? new Uint8Array(0),
@@ -284,8 +311,15 @@ export class PolicyComponent {
       );
     };
     switch (payload.kind) {
-      case 'open':
-        return check(0, [payload.access, payload.create, 0, payload.request.mask], payload.path);
+      case 'open': {
+        const error = check(
+          0,
+          [payload.access, payload.create, payload.append ? 1 : 0, payload.request.mask],
+          payload.path,
+        );
+        if (error === undefined) payload.grant = this.#abi.result()[0] ?? 0;
+        return error;
+      }
       case 'fstatx':
         return check(1, [0, 0, 0, payload.request.mask], undefined, undefined, payload.resource);
       case 'file-size':
@@ -303,8 +337,9 @@ export class PolicyComponent {
       case 'file-time-by-path':
         return check(3, [0, payload.follow ? 1 : 0, 0, 0], payload.path);
       case 'realpath':
-      case 'inotify-add-watch':
         return check(4, [0, 0, 0, 0], payload.path);
+      case 'inotify-add-watch':
+        return check(13, [0, 0, 0, 0], payload.path);
       case 'access':
         return check(5, [payload.access, 0, 0, 0], payload.path);
       case 'chmod':
@@ -320,13 +355,21 @@ export class PolicyComponent {
       case 'remove':
         return check(8, [0, 0, 0, 0], payload.path);
       case 'rename':
-        return check(9, [0, 0, 0, 0], payload.from, payload.to);
+        return check(9, [payload.replace ? 1 : 0, 0, 0, 0], payload.from, payload.to);
       case 'symlink':
+        return check(10, [0, 0, 0, 0], payload.path, payload.target);
       case 'mkdir':
+        return check(11, [payload.mode, 0, 0, 0], payload.path);
       case 'rmdir':
-        return check(10, [0, 0, 0, 0], payload.path);
-      default:
-        return undefined;
+        return check(12, [0, 0, 0, 0], payload.path);
+      case 'fsync':
+        return check(14, [0, 0, 0, 0], undefined, undefined, payload.resource);
+      case 'readdir':
+        return check(15, [0, 0, 0, 0], undefined, undefined, payload.resource);
+      case 'stream-read':
+        return check(16, [0, 0, 0, 0], undefined, undefined, payload.resource);
+      case 'stream-write':
+        return check(17, [0, 0, 0, 0], undefined, undefined, payload.resource);
     }
   }
 

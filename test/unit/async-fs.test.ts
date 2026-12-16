@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -6,7 +6,7 @@ import { AsyncFailure } from '../../src/abi/async/env.ts';
 import { readGuestPath } from '../../src/abi/async/fs.ts';
 import { GuestMemory } from '../../src/abi/memory.ts';
 import { nodeFiles } from '../../src/hosts/node/files.ts';
-import { AsyncKernel } from '../../src/kernel/async-kernel.ts';
+import { AsyncKernel, type AsyncKernelOptions } from '../../src/kernel/async-kernel.ts';
 import { FileLocks } from '../../src/kernel/file.ts';
 import {
   dirEntry,
@@ -189,9 +189,10 @@ describe('filesystem Jobs', () => {
     if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
   });
 
-  function setup() {
+  function setup(authorizeFilesystem?: AsyncKernelOptions['authorizeFilesystem']) {
     dir = mkdtempSync(path.join(tmpdir(), 'moonrun-js-fs-'));
     const kernel = new AsyncKernel({
+      ...(authorizeFilesystem && { authorizeFilesystem }),
       stdio: memoryStdio(),
       scheduler: new FakeScheduler(),
       stdioKind: () => ok('pipe'),
@@ -271,6 +272,64 @@ describe('filesystem Jobs', () => {
     expect(names.slice(2).sort()).toEqual(['a', 'bb', 'ccc']);
     kernel.pool.freeJob(open);
     expect(kernel.closeFd(fd.value).ok).toBe(true);
+  });
+
+  it('opens and removes a child of the held directory after a rename', async () => {
+    const authorized: string[] = [];
+    const { dir, kernel, run, result } = setup((operation) => {
+      if (operation.kind === 'open' || operation.kind === 'remove') {
+        if (operation.parent !== undefined) authorized.push(operation.path);
+        if (operation.kind === 'open' && operation.access === 0) operation.grant = 1;
+      }
+      return undefined;
+    });
+    const old = path.join(dir, 'old');
+    const moved = path.join(dir, 'moved');
+    mkdirSync(old);
+    writeFileSync(path.join(old, 'child'), 'before');
+    const options = {
+      kind: 'open',
+      create: 0,
+      append: false,
+      sync: 0,
+      mode: 0,
+      request: OPEN_IDENTITY_REQUEST,
+      result: undefined,
+    } as const;
+    const directory = await run({ ...options, path: old, access: 3 });
+    const fd = kernel.openJobFd(directory);
+    if (!fd.ok) throw new Error('directory did not open');
+    const resource = kernel.resources.get(fd.value);
+    if (!resource.ok) throw new Error('directory not published');
+    renameSync(old, moved);
+    mkdirSync(old);
+    writeFileSync(path.join(old, 'child'), 'after');
+    const opened = await run({
+      ...options,
+      access: 0,
+      path: 'child',
+      parent: acquire(resource.value),
+    });
+    expect(result(opened).err).toBeUndefined();
+    const child = kernel.openJobFd(opened);
+    if (!child.ok) throw new Error('child did not open');
+    const file = kernel.resources.get(child.value);
+    if (!file.ok || file.value.kind !== 'file') throw new Error('child not published');
+    expect(file.value.file.grant).toBe(1);
+    expect(file.value.file.canonicalPath).toBe(path.join(moved, 'child'));
+    expect(kernel.closeFd(child.value).ok).toBe(true);
+    const parent = acquire(resource.value);
+    kernel.pool.freeJob(directory);
+    expect(kernel.closeFd(fd.value).ok).toBe(true);
+    const removed = await run({ kind: 'remove', path: 'child', parent });
+    expect(result(removed).err).toBeUndefined();
+    expect(existsSync(path.join(moved, 'child'))).toBe(false);
+    expect(existsSync(path.join(old, 'child'))).toBe(true);
+    expect(authorized).toHaveLength(2);
+    expect(authorized[0]).toMatch(/^\/proc\/self\/fd\/\d+\/child$/);
+    expect(authorized[1]).toBe(authorized[0]);
+    kernel.pool.freeJob(opened);
+    kernel.pool.freeJob(removed);
   });
 
   it('matches remove(3), RENAME_NOREPLACE and the NUL-path check', async () => {

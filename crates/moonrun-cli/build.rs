@@ -13,5 +13,11 @@ fn main() {
     assert!(body.contains("pub struct MoonrunCli {"), "`struct MoonrunCli` follows the derive");
     let end = body.find("\n}\n").expect("end of `struct MoonrunCli`") + 3;
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("commandline.rs");
-    std::fs::write(out, &body[..end]).unwrap();
+    let engine = "upstream/crates/moonrun/src/engine.rs";
+    println!("cargo:rerun-if-changed={engine}");
+    let engine = std::fs::read_to_string(engine).expect("run scripts/sync-upstream.ts");
+    let parser = &engine[engine.find("pub(crate) struct TestArgs {").expect("TestArgs")..];
+    let parser = &parser[..parser.find("\nimpl RunOptions {").expect("end of test parser")];
+    assert!(parser.contains("impl std::str::FromStr for TestArgs"));
+    std::fs::write(out, format!("{}\n{parser}", &body[..end])).unwrap();
 }

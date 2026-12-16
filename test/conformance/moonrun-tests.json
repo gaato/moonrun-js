@@ -88,10 +88,7 @@
       "moon": {
         "project": "test_engine_backend",
         "artifact": "_build/wasm-gc/debug/build/ffi_bytes/ffi_bytes.wasm",
-        "command": ["build", "ffi_bytes", "--target", "wasm-gc"],
-        "env": {
-          "MOONC_INTERNAL_PARAMS": "use_ffi_bytes=1|"
-        }
+        "command": ["build", "ffi_bytes", "--target", "wasm-gc"]
       }
     },
     "async_exit": {
@@ -355,24 +352,14 @@
       "source": "test.rs:test_moonrun_wasm_stack_trace_in_test_blocks",
       "wasm": "stack_trace_test",
       "note": "moon passes a trailing \"--\"; index 2 is the closure test",
-      "argv": [
-        "--test-args",
-        "{\"package\":\"username/hello/main\",\"file_and_index\":[[\"main.mbt\",[{\"start\":2,\"end\":3}]]]}",
-        "<wasm>",
-        "--"
-      ]
+      "argv": ["--test-args", "main.mbt:2-3", "<wasm>", "--"]
     },
     {
       "id": "stack/test-block-method",
       "area": "stack",
       "source": "test.rs:test_moonrun_wasm_stack_trace_in_test_blocks",
       "wasm": "stack_trace_test",
-      "argv": [
-        "--test-args",
-        "{\"package\":\"username/hello/main\",\"file_and_index\":[[\"main.mbt\",[{\"start\":1,\"end\":2}]]]}",
-        "<wasm>",
-        "--"
-      ]
+      "argv": ["--test-args", "main.mbt:1-2", "<wasm>", "--"]
     },
     {
       "id": "cli-args/none",
@@ -410,11 +397,7 @@
         "MOONRUN_TEST_CURRENT_EXE": "<cwd>/executable/main.wasm",
         "MOONRUN_TEST_CURRENT_EXE_DIR": "<cwd>/executable"
       },
-      "argv": [
-        "--test-args",
-        "{\"package\":\"username/current_exe/main\",\"file_and_index\":[[\"main_test.mbt\",[{\"start\":0,\"end\":1}]]]}",
-        "executable/main.wasm"
-      ]
+      "argv": ["--test-args", "main_test.mbt:0-1", "executable/main.wasm"]
     },
     {
       "id": "current-exe/unicode",
@@ -432,11 +415,7 @@
         "MOONRUN_TEST_CURRENT_EXE": "<cwd>/路径-𐀀/程序.wasm",
         "MOONRUN_TEST_CURRENT_EXE_DIR": "<cwd>/路径-𐀀"
       },
-      "argv": [
-        "--test-args",
-        "{\"package\":\"username/current_exe/main\",\"file_and_index\":[[\"main_test.mbt\",[{\"start\":0,\"end\":1}]]]}",
-        "路径-𐀀/程序.wasm"
-      ]
+      "argv": ["--test-args", "main_test.mbt:0-1", "路径-𐀀/程序.wasm"]
     },
     {
       "id": "current-exe/non-utf8",
@@ -454,11 +433,7 @@
         "MOONRUN_TEST_CURRENT_EXE": "<cwd>/non-utf8-\\xff/module-\\xfe.wasm",
         "MOONRUN_TEST_CURRENT_EXE_DIR": "<cwd>/non-utf8-\\xff"
       },
-      "argv": [
-        "--test-args",
-        "{\"package\":\"username/current_exe/main\",\"file_and_index\":[[\"main_test.mbt\",[{\"start\":0,\"end\":1}]]]}",
-        "non-utf8-\\xff/module-\\xfe.wasm"
-      ],
+      "argv": ["--test-args", "main_test.mbt:0-1", "non-utf8-\\xff/module-\\xfe.wasm"],
       "divergences": ["D13"]
     },
     {
@@ -476,11 +451,7 @@
       "files": {
         "input.txt": "first"
       },
-      "argv": [
-        "--test-args",
-        "{\"package\":\"moon/working_directory_instances/main\",\"file_and_index\":[[\"main_test.mbt\",[{\"start\":0,\"end\":1}]]]}",
-        "<wasm>"
-      ]
+      "argv": ["--test-args", "main_test.mbt:0-1", "<wasm>"]
     },
     {
       "id": "cwd/working-directory-second",
@@ -490,11 +461,7 @@
       "files": {
         "input.txt": "second"
       },
-      "argv": [
-        "--test-args",
-        "{\"package\":\"moon/working_directory_instances/main\",\"file_and_index\":[[\"main_test.mbt\",[{\"start\":0,\"end\":1}]]]}",
-        "<wasm>"
-      ]
+      "argv": ["--test-args", "main_test.mbt:0-1", "<wasm>"]
     },
     {
       "id": "cli/invalid-module",
@@ -533,17 +500,21 @@
       "area": "driver",
       "source": "test.rs:engine_backends_run_both_wasm_profiles_and_js_strings",
       "wasm": "engine_js_string_wbtest",
-      "argv": [
-        "--test-args",
-        "{\"package\":\"moon/engine_backend/js_string\",\"file_and_index\":[[\"main_wbtest.mbt\",[{\"start\":0,\"end\":1}]]]}",
-        "<wasm>"
-      ]
+      "argv": ["--test-args", "main_wbtest.mbt:0-1", "<wasm>"]
     },
     {
       "id": "engine/ffi-bytes",
       "area": "legacy",
       "source": "test.rs:engine_backends_run_compiler_generated_ffi_bytes",
       "wasm": "engine_ffi_bytes"
+    },
+    {
+      "id": "engine/core-environment",
+      "area": "core",
+      "source": "core_api/environment.rs, core_api/registry.rs (Unix)",
+      "wasm": {
+        "wat": "test/conformance/wat/core-environment.wat"
+      }
     },
     {
       "id": "engine/sqlite-adapter",
@@ -718,11 +689,7 @@
       "env": {
         "MOONRUN_TEST_PATH": "<cwd>/ambient-path-bin"
       },
-      "argv": [
-        "--test-args",
-        "{\"package\":\"moon/ambient_process_path/main\",\"file_and_index\":[[\"main_test.mbt\",[{\"start\":0,\"end\":1}]]]}",
-        "<wasm>"
-      ]
+      "argv": ["--test-args", "main_test.mbt:0-1", "<wasm>"]
     },
     {
       "id": "policy/fs-allow",
@@ -884,7 +851,7 @@
       "wasm": {
         "wat": "test/conformance/wat/test-finish-trap.wat"
       },
-      "argv": ["--test-args", "{\"package\":\"moon/core\",\"file_and_index\":[]}", "<wasm>"]
+      "argv": ["--test-args", "", "<wasm>"]
     },
     {
       "id": "outcomes/test-execute-trap",
@@ -893,11 +860,7 @@
       "wasm": {
         "wat": "test/conformance/wat/test-execute-trap.wat"
       },
-      "argv": [
-        "--test-args",
-        "{\"package\":\"moon/core\",\"file_and_index\":[[\"main_test.mbt\",[{\"start\":0,\"end\":1}]]]}",
-        "<wasm>"
-      ]
+      "argv": ["--test-args", "main_test.mbt:0-1", "<wasm>"]
     },
     {
       "id": "outcomes/exit-7",
@@ -938,11 +901,7 @@
       "wasm": {
         "wat": "test/conformance/wat/test-execute-host-error.wat"
       },
-      "argv": [
-        "--test-args",
-        "{\"package\":\"moon/core\",\"file_and_index\":[[\"main_test.mbt\",[{\"start\":0,\"end\":1}]]]}",
-        "<wasm>"
-      ]
+      "argv": ["--test-args", "main_test.mbt:0-1", "<wasm>"]
     },
     {
       "id": "outcomes/test-finish-host-error",
@@ -951,7 +910,7 @@
       "wasm": {
         "wat": "test/conformance/wat/test-finish-host-error.wat"
       },
-      "argv": ["--test-args", "{\"package\":\"moon/core\",\"file_and_index\":[]}", "<wasm>"]
+      "argv": ["--test-args", "", "<wasm>"]
     },
     {
       "id": "backends/spawn-stdio-handles-none-zero",
@@ -1106,11 +1065,7 @@
       "wasm": {
         "wat": "test/conformance/wat/test-driver-string-bridge.wat"
       },
-      "argv": [
-        "--test-args",
-        "{\"package\":\"moon/core\",\"file_and_index\":[[\"main_test.mbt\",[{\"start\":0,\"end\":1}]]]}",
-        "<wasm>"
-      ]
+      "argv": ["--test-args", "main_test.mbt:0-1", "<wasm>"]
     },
     {
       "id": "backends/repeated-imports",
@@ -1191,11 +1146,7 @@
       "wasm": {
         "wat": "test/conformance/wat/bridge-test-execute-host-error.wat"
       },
-      "argv": [
-        "--test-args",
-        "{\"package\":\"moon/core\",\"file_and_index\":[[\"main_test.mbt\",[{\"start\":0,\"end\":1}]]]}",
-        "<wasm>"
-      ],
+      "argv": ["--test-args", "main_test.mbt:0-1", "<wasm>"],
       "note": "wasmtime-feature test; the reference binary is V8"
     },
     {
@@ -1205,7 +1156,7 @@
       "wasm": {
         "wat": "test/conformance/wat/bridge-test-finish-host-error.wat"
       },
-      "argv": ["--test-args", "{\"package\":\"moon/core\",\"file_and_index\":[]}", "<wasm>"],
+      "argv": ["--test-args", "", "<wasm>"],
       "note": "wasmtime-feature test; the reference binary is V8"
     },
     {

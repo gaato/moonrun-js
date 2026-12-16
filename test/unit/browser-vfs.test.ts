@@ -167,6 +167,8 @@ describe('browser memory VFS', () => {
     expect(code(await reader.next())).toBe('EBADF');
     value(files.rename('dir', 'moved'));
     expect(value(await files.async.statAt(fd, 'a', true)).ino).toBe(ino);
+    expect(value(files.async.pathAt(fd, 'a'))).toBe('/work/moved/a');
+    expect(code(files.async.pathAt(fd, ''))).toBe('ENOENT');
     value(await files.async.chmod('moved/a', 0o400));
     expect(code(await files.async.access('moved/a', 'write'))).toBe('EACCES');
     expect(code(files.async.watch('moved/a', () => {}))).toBe('ENOSYS');

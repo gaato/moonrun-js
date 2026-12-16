@@ -3,8 +3,10 @@ import { describe, expect, it } from 'vitest';
 import {
   differenceFingerprint,
   type ExpectedDifference,
+  isJscPanicDifference,
   jscStderr,
   matchExpectedDifferences,
+  rustPanicHeader,
   unorderedResults,
   validateExpectedDifferences,
 } from '../../scripts/comparison.ts';
@@ -15,6 +17,45 @@ const a = '{"type":"result","file":"signal_test.mbt","index":0,"message":""}';
 const b = '{"type":"result","file":"signal_test.mbt","index":1,"message":""}';
 
 describe('suite comparisons', () => {
+  it('keeps numbers equal to the PID outside Rust main-thread panic headers', () => {
+    const trace =
+      "thread 'main' (248) panicked at crates/moonrun/src/runtime/mod.rs:349:13:\n    at inner[stamp=248]\n248";
+    expect(rustPanicHeader(trace, 248)).toBe(trace.replace('(248)', '(<pid>)'));
+    expect(rustPanicHeader(trace, 249)).toBe(trace);
+    expect(rustPanicHeader('guest (248)', 248)).toBe('guest (248)');
+  });
+
+  it('matches only the pinned JSC panic on stdout with the same frame count', () => {
+    const id = 'outcomes/test-execute-trap';
+    const record = (trace: string) =>
+      block([
+        JSON.stringify({
+          type: 'result',
+          file: 'main_test.mbt',
+          index: 0,
+          message: `RuntimeError: unreachable\n    at ${trace}`,
+          outcome: 'panic',
+        }),
+      ]);
+    const ref = record('wasm://wasm/<D1>:wasm-function[0]:0x64');
+    const bun = record('unknown');
+    expect(isJscPanicDifference(id, ref, bun)).toBe(true);
+    expect(isJscPanicDifference('other', ref, bun)).toBe(false);
+    expect(isJscPanicDifference(id, record('arbitrary'), bun)).toBe(false);
+    for (const other of [
+      `${bun}extra`,
+      record('unknown\n    at unknown'),
+      record('something else'),
+      bun.replace('unreachable', 'different'),
+      bun.replace('panic', 'error'),
+      bun.replace('main_test', 'other'),
+      bun.replace('"index":0', '"index":1'),
+      bun.replace('{', 'invalid {'),
+    ]) {
+      expect(isJscPanicDifference(id, ref, other)).toBe(false);
+    }
+  });
+
   it('orders only upstream helper build summaries, retaining names and counts', () => {
     const artifact = (name: string) =>
       `Artifacts:\n  moonbitlang/async_test_programs/${name}  native  <root>/_build/test_programs/native/debug/build/moonbitlang/async_test_programs/${name}/${name}.exe\n`;

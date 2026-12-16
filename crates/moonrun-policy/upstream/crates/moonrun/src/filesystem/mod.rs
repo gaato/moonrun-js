@@ -1,32 +1,11 @@
-// upstream: moonbitlang/moon@940aa18df6db921386e87e16fa94b84fa267864b crates/moonrun/src/filesystem/mod.rs (rewrites: stdio-reexport ×1)
-// moon: The build system and package manager for MoonBit.
-// Copyright (C) 2026 International Digital Economy Academy
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
-// either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
-//
-// For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
-
-//! Filesystem authority and execution, independent of the Wasm execution backend.
-
-mod grant;
+//! The policy component needs the authorizer and path operations. The TS kernel
+//! owns resources, directory handles, pipes, watches and job execution.
+mod authorization;
 mod host;
 mod job;
 mod os;
 
-pub(crate) use grant::{FileGrant, FileOperation};
-pub(crate) use host::{Directory, FileOpenOptions, FsError, HostFs, entry_before_directory_suffix};
-pub(crate) use job::{Job, WasiCheck, check_wasi};
-
-#[cfg(test)]
-pub(crate) use job::{STAT_OPEN_IDENTITY, compat_symbols};
+pub(crate) use authorization::{entry_before_directory_suffix, FileGrant, FsAuthorizer, FsOperation, FsPath, FsTarget, PolicyAuthorizer};
+pub(crate) use host::{FsError, HostFs};
+pub(crate) use job::{Job, WasiCheck, acquired, bits, check_wasi};
+pub(crate) use os::openat::{Access as OpenAccess, CreateMode};

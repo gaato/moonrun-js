@@ -1,4 +1,4 @@
-// upstream: moonbitlang/moon@940aa18df6db921386e87e16fa94b84fa267864b crates/moonrun/src/policy/source.rs (rewrites: std-os ×2, std-fs ×10)
+// upstream: moonbitlang/moon@454d7df791339b2ef343aaca29903cce401f665c crates/moonrun/src/policy/source.rs (rewrites: std-os ×2, std-fs ×10)
 // moon: The build system and package manager for MoonBit.
 // Copyright (C) 2026 International Digital Economy Academy
 //
@@ -239,7 +239,7 @@ required_from_host = ["VALUE"]
                 );
                 #[cfg(windows)]
                 assert!(process.allows_windows("moonx.exe".as_ref()).is_err());
-                let transfer = policy.open_transfer().unwrap().read().unwrap();
+                let transfer = policy.to_transfer().unwrap();
                 let child = crate::RunOptions::default().with_inherited_policy(transfer.clone());
                 assert!(!child.virtualize());
                 assert!(!String::from_utf8(transfer).unwrap().contains("virtualize"));

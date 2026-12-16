@@ -14,6 +14,7 @@ pub const AF_INET: c_int = 2;
 pub const AF_INET6: c_int = 10;
 pub const STDERR_FILENO: c_int = 2;
 pub const ENOSYS: c_int = 38;
+pub const EINVAL: c_int = 22;
 
 #[repr(C)]
 #[derive(Clone, Copy)]

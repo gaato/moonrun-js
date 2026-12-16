@@ -150,7 +150,7 @@ const CHUNK = 65536;
  * copy, and end of file ends the child's stdin.
  */
 export function feedChild(children: Children, end: PipeEnd, input: ChildInput): void {
-  end.retain();
+  const release = end.retainInput();
   const buffer = new Uint8Array(CHUNK);
   let closed = false;
   let draining = false;
@@ -163,7 +163,7 @@ export function feedChild(children: Children, end: PipeEnd, input: ChildInput): 
     unwatch?.();
     unwatch = undefined;
     unregister();
-    end.release();
+    release();
   };
   const unregister = children.addBridge(() => {
     stop();

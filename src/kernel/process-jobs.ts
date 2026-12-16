@@ -50,7 +50,9 @@ function childStdio(resource: Resource | undefined): Result<ChildStdio, AsyncErr
     case 'file':
       return ok({ kind: 'fd', fd: resource.file.fd });
     case 'pipe':
-      return ok({ kind: 'pipe' });
+      return ok(
+        resource.end.side === 'read' ? { kind: 'pipe', source: resource.end } : { kind: 'pipe' },
+      );
     case 'invalid':
       return err(BADF);
     // No host descriptor to hand over (divergence D30).

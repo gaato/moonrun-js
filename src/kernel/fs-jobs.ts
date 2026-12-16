@@ -180,21 +180,26 @@ function openFlags(payload: Of<'open'>): Result<OpenFlags, AsyncError> {
 }
 
 /** `open_job_worker`: open, then `fstat` for the requested properties. */
-async function open(payload: Of<'open'>, env: JobEnvironment): Promise<Result<number, AsyncError>> {
+async function open(
+  payload: Of<'open'>,
+  path: string,
+  env: JobEnvironment,
+): Promise<Result<number, AsyncError>> {
   const flags = openFlags(payload);
   if (!flags.ok) {
     return flags;
   }
-  const bad = checkPath(payload.path);
+  const bad = checkPath(path);
   if (bad !== undefined) {
     return err(bad);
   }
-  const fd = await env.files.async.open(payload.path, flags.value);
+  const fd = await env.files.async.open(path, flags.value);
   if (!fd.ok) {
     return err(hostFailure(fd.error));
   }
-  const file = env.adoptFile(fd.value, payload.path);
-  const canonical = await env.files.async.realpath(payload.path);
+  const file = env.adoptFile(fd.value, path);
+  file.grant = payload.grant ?? 0;
+  const canonical = await env.files.async.realpath(path);
   file.canonicalPath = canonical.ok ? lossyPath(canonical.value) : undefined;
   const stat = await env.files.async.fstat(fd.value);
   if (!stat.ok) {
@@ -418,14 +423,38 @@ export function startFilesystemJob(
   env: JobEnvironment,
   done: () => void,
 ): Execution {
-  // Host Filesystem authorization (moonrun `check_policy`) happens before any side effect.
-  const denied = env.authorize(payload);
+  // Resolve a held directory at execution, not construction. Use the same
+  // target for admission and the syscall, and keep the result on the original Job.
+  const files = env.files.async;
+  let relative: string | undefined;
+  if (
+    (payload.kind === 'open' || payload.kind === 'remove') &&
+    payload.parent !== undefined &&
+    !payload.path.startsWith('/')
+  ) {
+    const fd = descriptor(payload.parent);
+    const target = !fd.ok
+      ? fd
+      : fd.value === undefined
+        ? err(native('ENOTDIR'))
+        : lift(files.pathAt(fd.value, payload.path));
+    if (!target.ok) {
+      job.fail(target.error);
+      done();
+      return FINISHED;
+    }
+    relative = target.value;
+  }
+  const operation =
+    relative !== undefined && (payload.kind === 'open' || payload.kind === 'remove')
+      ? { ...payload, path: relative }
+      : payload;
+  const denied = env.authorize(operation);
   if (denied !== undefined) {
     job.fail(denied);
     done();
     return FINISHED;
   }
-  const files = env.files.async;
   const path = (p: string, run: () => Promise<Result<unknown, HostError>>) =>
     settle(job, done, async () => {
       const bad = checkPath(p);
@@ -437,7 +466,9 @@ export function startFilesystemJob(
     });
   switch (payload.kind) {
     case 'open':
-      return settle(job, done, () => open(payload, env));
+      if (operation.kind === 'open' && operation.grant !== undefined)
+        payload.grant = operation.grant;
+      return settle(job, done, () => open(payload, relative ?? payload.path, env));
     case 'fstatx':
       return settle(job, done, async () => {
         const stat = await fstatOf(payload.resource, env);
@@ -518,8 +549,9 @@ export function startFilesystemJob(
       return flock(job, payload, env, done);
     case 'remove':
       return settle(job, done, async () => {
-        const bad = checkPath(payload.path);
-        return bad === undefined ? remove(payload.path, env) : err(bad);
+        const name = relative ?? payload.path;
+        const bad = checkPath(name);
+        return bad === undefined ? remove(name, env) : err(bad);
       });
     case 'rename':
       return settle(job, done, async () => {

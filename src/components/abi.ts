@@ -14,7 +14,8 @@ export interface AbiExports {
 }
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+// Match Rust's UTF-8 strings, including a leading U+FEFF in a component result.
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 
 /** One input buffer: bytes, a string (UTF-8), or `undefined` (passed as `0, ABSENT`). */
 export type Input = Uint8Array | string | undefined;

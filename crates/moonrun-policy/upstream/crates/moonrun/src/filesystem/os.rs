@@ -39,7 +39,8 @@ pub(super) enum CrossDevice {
     AllowCopy,
 }
 
-pub(super) struct RenameOptions {
+#[derive(Clone, Copy)]
+pub(crate) struct RenameOptions {
     pub(super) replace: bool,
     pub(super) cross_device: CrossDevice,
 }
@@ -64,7 +65,8 @@ pub(super) mod openat {
     use super::{BlockingIo, RawFile};
     use crate::os::fs::File;
 
-    pub(in crate::filesystem) enum Access {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Access {
         Read,
         Write,
         ReadWrite,
@@ -80,7 +82,8 @@ pub(super) mod openat {
         NonDirectory,
     }
 
-    pub(in crate::filesystem) enum CreateMode {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum CreateMode {
         Open,
         Truncate,
         Create,

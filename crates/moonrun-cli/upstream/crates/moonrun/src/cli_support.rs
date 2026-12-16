@@ -1,4 +1,4 @@
-// upstream: moonbitlang/moon@940aa18df6db921386e87e16fa94b84fa267864b crates/moonrun/src/cli_support.rs (rewrites: none)
+// upstream: moonbitlang/moon@454d7df791339b2ef343aaca29903cce401f665c crates/moonrun/src/cli_support.rs (rewrites: none)
 // moon: The build system and package manager for MoonBit.
 // Copyright (C) 2026 International Digital Economy Academy
 //
@@ -21,8 +21,8 @@
 //!
 //! Parsing only interprets arguments; it does not load policies or Wasm, observe
 //! inherited discovery, initialize an Engine, or install process signal handlers.
-//! The executable uses `Parser::parse`; embedding frontends can use
-//! `Parser::try_parse_from` and handle help/errors without exiting the host.
+//! The executable expands a leading response file before parsing. Embedding
+//! frontends can pass argument tokens directly to `Parser::try_parse_from`.
 
 use std::path::PathBuf;
 
@@ -70,6 +70,7 @@ Common allow-all policy:
   }
 
 Filesystem roots are host paths. Relative roots are resolved relative to the policy file. "*" allows every host path on every platform.
+On Unix, every policy permits reading the installed zoneinfo files and a trusted /etc/localtime. A link outside the installed timezone data requires an ordinary read grant.
 
 Environment values default to empty in sandbox policy mode. Use env.from_host for optional host variables, env.required_from_host for required host variables and secrets, and env.set for non-secret literals. env.set overrides copied host values.
 

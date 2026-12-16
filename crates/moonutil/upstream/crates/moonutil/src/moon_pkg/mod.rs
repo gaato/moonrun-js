@@ -1,4 +1,4 @@
-// upstream: moonbitlang/moon@940aa18df6db921386e87e16fa94b84fa267864b crates/moonutil/src/moon_pkg/mod.rs (rewrites: none)
+// upstream: moonbitlang/moon@454d7df791339b2ef343aaca29903cce401f665c crates/moonutil/src/moon_pkg/mod.rs (rewrites: none)
 // moon: The build system and package manager for MoonBit.
 // Copyright (C) 2026 International Digital Economy Academy
 //
@@ -17,9 +17,12 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+mod cfg;
 mod lexer;
+mod lower;
 mod parser;
 mod syntax;
 pub use lexer::*;
+pub use lower::ParseError;
 pub use parser::*;
 pub use syntax::*;

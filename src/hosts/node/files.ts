@@ -240,6 +240,7 @@ function nodeAsyncFiles(at: (p: string) => string): AsyncFilePort {
   const done = (r: Result<unknown, HostError>): Result<void, HostError> =>
     r.ok ? ok(undefined) : r;
   return {
+    pathAt: (dir, p) => (p === '' ? err(hostError('ENOENT')) : ok(`${fdPath(dir)}/${p}`)),
     open: (p, flags) =>
       settle<number>((cb) => fs.open(at(p), openFlags(flags), flags.mode ?? 0o666, cb)).then(
         (r) => r as Result<HostFd, HostError>,

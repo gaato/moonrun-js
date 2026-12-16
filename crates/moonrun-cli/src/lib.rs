@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use anyhow::Context;
 use clap::{CommandFactory, FromArgMatches};
 
 /// Replaced at run time by `Command::version` (the `#[command(version = ...)]` attribute
@@ -59,6 +60,40 @@ fn os_string(bytes: &[u8]) -> OsString {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Parse the RC2 test selector with the same parser as the reference engine.
+/// The host requests this only after loading the module, to preserve error order.
+///
+/// # Safety
+/// The buffer must come from `cli_alloc`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cli_tests(ptr: *const u8, len: usize) -> i32 {
+    let text = String::from_utf8_lossy(unsafe { input(ptr, len) });
+    match text.parse::<TestArgs>().context("invalid MoonBit test arguments") {
+        Ok(selection) => {
+            set_result(serde_json::to_vec(&selection.file_and_index).unwrap());
+            0
+        }
+        Err(error) => {
+            let chain: Vec<_> = error.chain().map(|cause| cause.to_string()).collect();
+            set_result(serde_json::to_vec(&chain).unwrap());
+            1
+        }
+    }
+}
+
+/// Split a UTF-8 response file as moonutil's Unix `split_native_args` does.
+///
+/// # Safety
+/// The buffer must come from `cli_alloc`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cli_response(ptr: *const u8, len: usize) -> i32 {
+    let Ok(text) = std::str::from_utf8(unsafe { input(ptr, len) }) else { return 1 };
+    let Some(words) = shlex::split(text.strip_prefix('\u{feff}').unwrap_or(text)) else { return 2 };
+    if words.iter().any(|word| word.contains('\0')) { return 2; }
+    set_result(serde_json::to_vec(&words).unwrap());
+    0
 }
 
 /// Parses `argv` (NUL-terminated raw arguments, argv[0] included) with moonrun's clap

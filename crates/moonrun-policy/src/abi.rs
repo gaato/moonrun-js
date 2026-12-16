@@ -8,33 +8,23 @@
 
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context;
 
 use crate::async_host::{AsyncHostError, AsyncHostResult};
-use crate::filesystem::{HostFs, Job};
+use crate::filesystem::{FileGrant, FsOperation, FsPath, HostFs, Job, PolicyAuthorizer};
 use crate::os::unix::ffi::OsStrExt;
 use crate::policy::{self, LoadedPolicy, NetOperation, NetPolicy, Policy, ProcessPolicy, ResolvedConnectRule};
 use crate::runtime::{Env, WorkingDirectory};
 use crate::unstable_api::bridge::{self, Results, WriteBytesError};
 
 const ABSENT: usize = usize::MAX;
-/// A file Resource without a canonical path (`FileGrant::from_opened_path(None)`).
+/// A file resource without a known directory base.
 const NO_CANONICAL_PATH: usize = usize::MAX - 1;
 /// A stdio Resource (`FileGrant::STDIO`).
 const STDIO: usize = usize::MAX - 2;
-
-/// The kernel's record of a Resource's `FileGrant` (`Resource::file_grant`).
-pub(crate) enum Grant {
-    /// `FileGrant::STDIO`.
-    Stdio,
-    /// A file opened by path: `FileGrant::from_opened_path` of the path saved at open.
-    Opened(Option<PathBuf>),
-    /// `FileGrant::UNTRACKED`: sockets, pipes and the other Resources.
-    Untracked,
-}
 
 struct Run {
     filesystem: HostFs,
@@ -129,14 +119,12 @@ const POLICY_CONTEXT: &str =
 fn install(policy: Option<Policy>, environment: Env) {
     let inheritance = policy
         .as_ref()
-        .and_then(|policy| policy.open_transfer().ok())
+        .and_then(|policy| policy.open_transfer(None).ok())
         .and_then(|transfer| transfer.read().ok());
     let environment = Arc::new(environment);
-    let filesystem = HostFs::new(
-        policy.as_ref().map(Policy::filesystem),
-        Arc::clone(&environment),
-        Arc::new(WorkingDirectory::Ambient),
-    );
+    let cwd = Arc::new(WorkingDirectory::Ambient);
+    let authorizer = PolicyAuthorizer::new(policy.as_ref().map(Policy::filesystem), Arc::clone(&cwd), None);
+    let filesystem = HostFs::new(authorizer, Arc::clone(&environment), cwd);
     RUN.with(|run| {
         *run.borrow_mut() = Some(Run {
             filesystem,
@@ -199,16 +187,10 @@ pub unsafe extern "C" fn policy_realize(inherited: *const u8, inherited_len: usi
             Env::ambient()
         };
         (|| -> anyhow::Result<(Option<Policy>, Env)> {
-            let mut policy = inherited.as_deref().map(Policy::from_transfer).transpose()?;
+            let inherited = inherited.map(policy::InheritedPolicyInput::Transfer);
+            let policy = Policy::for_run(inherited.as_ref(), selected.as_ref().map(|s| &s.policy))?;
             let environment = match selected {
-                Some(selected) => {
-                    let child = selected.policy;
-                    policy = Some(match policy {
-                        Some(parent) => parent.intersect(child),
-                        None => child,
-                    });
-                    selected.environment.provision(&source)?
-                }
+                Some(selected) => selected.environment.provision(&source)?,
                 None => source,
             };
             Ok((policy, environment))
@@ -231,18 +213,7 @@ pub unsafe extern "C" fn policy_realize(inherited: *const u8, inherited_len: usi
 /// No policy: the Host Filesystem over the ambient environment, nothing is checked.
 #[unsafe(no_mangle)]
 pub extern "C" fn policy_init_ambient() {
-    let environment = Arc::new(Env::ambient());
-    RUN.with(|run| {
-        *run.borrow_mut() = Some(Run {
-            filesystem: HostFs::new(None, Arc::clone(&environment), Arc::new(WorkingDirectory::Ambient)),
-            environment,
-            net: None,
-            process: None,
-            resolved: Vec::new(),
-            inheritance: None,
-            results: Results::default(),
-        });
-    });
+    install(None, Env::ambient());
 }
 
 /// The payload a child moonrun receives (result). 0 = present, 1 = no policy.
@@ -417,6 +388,14 @@ pub unsafe extern "C" fn hostfs_write_bytes_to_file(path: *const u8, path_len: u
     }
 }
 
+/// Core keeps a denied directory distinct from an empty legacy string.
+#[unsafe(no_mangle)]
+pub extern "C" fn core_current_dir() -> i32 {
+    with_run(|run| host_code(run.filesystem.current_directory()
+        .map(|dir| set_result(dir.as_os_str().as_bytes().to_vec()))
+        .map_err(Into::into)))
+}
+
 /// Result: `UnstableFs::current_dir` (empty when denied).
 #[unsafe(no_mangle)]
 pub extern "C" fn hostfs_current_dir() {
@@ -492,33 +471,10 @@ pub extern "C" fn hostfs_error_message() {
 
 // ----- Host Filesystem authorization for the async Filesystem Jobs -----
 
-/// The Resource's grant (`Resource::file_grant`). `resource_len`: STDIO = a stdio
-/// Resource; NO_CANONICAL_PATH = a file without a recorded path; ABSENT = any other
-/// Resource (untracked); otherwise the canonical path recorded at open.
-unsafe fn grant(ptr: *const u8, len: usize) -> Grant {
-    match len {
-        STDIO => Grant::Stdio,
-        NO_CANONICAL_PATH => Grant::Opened(None),
-        ABSENT => Grant::Untracked,
-        _ => Grant::Opened(Some(PathBuf::from(unsafe { os_input(ptr, len) }))),
-    }
-}
-
-/// The saved path of a parent directory Resource (None when it has none).
-unsafe fn parent_path(ptr: *const u8, len: usize) -> Option<PathBuf> {
-    match len {
-        ABSENT | NO_CANONICAL_PATH | STDIO => None,
-        _ => Some(PathBuf::from(unsafe { os_input(ptr, len) })),
-    }
-}
-
-/// `Job::check_policy` (see the `filesystem/job` stub). `kind`:
-/// 0 open(path, access=a, create_mode=b, stat mask=d),
-/// 1 fstatx(resource, stat mask=d) / file_size / file_time(resource, a=1: no mask),
-/// 2 statx / file_kind_by_path(parent = resource when a != 0, path, follow=b),
-/// 3 file_time_by_path(path, follow=b), 4 realpath / inotify_add_watch(path),
-/// 5 access(path, a), 6 chmod(path), 7 flock(resource, exclusive=a), 8 remove(path),
-/// 9 rename(path, path2), 10 symlink / mkdir / rmdir(path), other: unchecked.
+/// Resource path is used only as a directory base. File operations use
+/// `c`, the grant captured at open, independently of subsequent renames.
+/// Open returns that grant in the component's result byte. All calls return
+/// host_code and never forward an unknown operation to the kernel.
 ///
 /// # Safety
 /// The buffers must come from `policy_alloc`.
@@ -527,7 +483,7 @@ pub unsafe extern "C" fn policy_check_job(
     kind: i32,
     a: i32,
     b: i32,
-    _c: i32,
+    c: u32,
     d: u32,
     path: *const u8,
     path_len: usize,
@@ -536,23 +492,44 @@ pub unsafe extern "C" fn policy_check_job(
     resource: *const u8,
     resource_len: usize,
 ) -> i32 {
-    let path = || unsafe { os_input(path, path_len) }.to_owned();
-    let file = || unsafe { grant(resource, resource_len) };
-    let job = match kind {
-        0 => Job::open(path(), a, b, d),
-        1 => Job::file_metadata(file(), (a == 0).then_some(d)),
-        2 => Job::stat_path((a != 0).then(|| unsafe { parent_path(resource, resource_len) }), path(), b != 0),
-        3 => Job::file_time_by_path(path(), b != 0),
-        4 => Job::path_metadata(path()),
-        5 => Job::access(path(), a),
-        6 => Job::chmod(path()),
-        7 => Job::flock(file(), a != 0),
-        8 => Job::remove(path()),
-        9 => Job::rename(path(), unsafe { os_input(path2, path2_len) }.to_owned()),
-        10 => Job::write_entry(path()),
-        _ => Job::unchecked(),
+    let path = unsafe { os_input(path, path_len) };
+    let second = unsafe { os_input(path2, path2_len) };
+    let file = || match resource_len {
+        STDIO => FileGrant::STDIO,
+        ABSENT => FileGrant::UNTRACKED,
+        _ => crate::filesystem::acquired(c),
     };
-    with_run(|run| host_code(job.check_policy(&run.filesystem)))
+    let job = match kind {
+        0 => Job::Open { path, access: a, create: b, append: c != 0, mask: d },
+        1 => Job::FileMetadata(file(), (a == 0).then_some(d)),
+        2 | 3 => Job::PathMetadata {
+            parent: (a != 0).then(|| match resource_len {
+                ABSENT | STDIO | NO_CANONICAL_PATH => None,
+                _ => Some(Path::new(unsafe { os_input(resource, resource_len) })),
+            }),
+            path, follow: b != 0,
+        },
+        4 => Job::Read(path),
+        5 => Job::Access(path, a),
+        6 => Job::Chmod(path),
+        7 => Job::Lock(file(), a != 0),
+        8 => Job::Remove(path),
+        9 => Job::Rename(path, second, a != 0),
+        10 => Job::Symlink(path, second),
+        11 => Job::Mkdir(path, a as u32),
+        12 => Job::Rmdir(path),
+        13 => Job::Watch(path),
+        14 => Job::Flush(file()),
+        15 => Job::ListDirectory(file()),
+        16 => Job::ReadResource(file()),
+        17 => Job::WriteResource(file()),
+        _ => return host_code(Err(AsyncHostError::Inval)),
+    };
+    with_run(|run| host_code(job.check_policy(&run.filesystem).map(|granted| {
+        if kind == 0 {
+            set_result(vec![crate::filesystem::bits(granted)]);
+        }
+    }).map_err(Into::into)))
 }
 
 /// The HostFs authorization of a WASI path operation (`filesystem/job` stub
@@ -603,7 +580,7 @@ pub unsafe extern "C" fn policy_check_wasi(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn policy_authorize_read(path: *const u8, len: usize) -> i32 {
     let path = unsafe { os_input(path, len) };
-    with_run(|run| host_code(run.filesystem.authorize_read(path).map_err(Into::into)))
+    with_run(|run| host_code(run.filesystem.authorize(FsOperation::Read(FsPath::Cwd(path))).map(drop).map_err(Into::into)))
 }
 
 /// `HostFs::authorize_write`.
@@ -613,7 +590,7 @@ pub unsafe extern "C" fn policy_authorize_read(path: *const u8, len: usize) -> i
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn policy_authorize_write(path: *const u8, len: usize) -> i32 {
     let path = unsafe { os_input(path, len) };
-    with_run(|run| host_code(run.filesystem.authorize_write(path).map_err(Into::into)))
+    with_run(|run| host_code(run.filesystem.authorize(FsOperation::Write(FsPath::Cwd(path))).map(drop).map_err(Into::into)))
 }
 
 // ----- SQLite (sqlite/policy.rs) -----
@@ -698,6 +675,22 @@ pub unsafe extern "C" fn policy_check_dns(host: *const u8, len: usize) -> i32 {
     with_run(|run| run.net.as_ref().map_or(0, |net| host_code(net.check_dns(host))))
 }
 
+/// Decode the kernel's Linux sockaddr representation (network/os/address.rs).
+/// Port and address are in network order, the family is little-endian.
+fn socket_addr(bytes: &[u8]) -> AsyncHostResult<std::net::SocketAddr> {
+    use std::net::{IpAddr, SocketAddr};
+    let Some((family, _)) = bytes.split_first_chunk::<2>() else {
+        return Err(AsyncHostError::Fault);
+    };
+    let ip = match u16::from_le_bytes(*family) {
+        2 if bytes.len() >= 16 => IpAddr::from(*bytes[4..].first_chunk::<4>().unwrap()),
+        10 if bytes.len() >= 28 => IpAddr::from(*bytes[8..].first_chunk::<16>().unwrap()),
+        2 | 10 => return Err(AsyncHostError::Fault),
+        _ => return Err(AsyncHostError::Inval),
+    };
+    Ok(SocketAddr::new(ip, u16::from_be_bytes([bytes[2], bytes[3]])))
+}
+
 /// After a getaddrinfo result was fetched: `addresses` is a sequence of
 /// (u32 little-endian length, Linux sockaddr) records (`resolved_connect_rules`).
 ///
@@ -711,12 +704,12 @@ pub unsafe extern "C" fn policy_record_resolved(host: *const u8, host_len: usize
     while let Some((len, tail)) = rest.split_first_chunk::<4>() {
         let len = u32::from_le_bytes(*len) as usize;
         let Some(address) = tail.get(..len) else { break };
-        list.push(Box::<[u8]>::from(address));
+        list.push(socket_addr(address).map(|addr| addr.ip()));
         rest = &tail[len..];
     }
     with_run(|run| {
         let Some(net) = run.net.as_ref() else { return 0 };
-        match net.resolved_connect_rules(host, &list) {
+        match net.resolved_connect_rules(host, list) {
             Ok(rules) => {
                 run.resolved.extend(rules);
                 0
@@ -737,7 +730,7 @@ pub unsafe extern "C" fn policy_check_socket(op: i32, address: *const u8, len: u
     with_run(|run| {
         run.net
             .as_ref()
-            .map_or(0, |net| host_code(net.check_socket(operation, address, &run.resolved)))
+            .map_or(0, |net| host_code(socket_addr(address).and_then(|addr| net.check_socket(operation, addr, &run.resolved))))
     })
 }
 

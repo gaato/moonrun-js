@@ -70,9 +70,9 @@ function load(text: string, file = 'policy.toml', env: NodeJS.ProcessEnv = {}): 
 }
 
 const at = (p: string): string => path.join(root, p);
-const fileResource = (canonicalPath: string | undefined): Resource => ({
+const fileResource = (canonicalPath: string | undefined, grant = 0): Resource => ({
   kind: 'file',
-  file: { canonicalPath } as HostFile,
+  file: { canonicalPath, grant } as HostFile,
 });
 const open = (p: string, access: number, create = 0): FilesystemPayload =>
   ({
@@ -116,7 +116,7 @@ describe('filesystem decisions', () => {
     stderr();
   });
 
-  it('fd-based Jobs check the Resource grant: opened path, untracked, stdio', () => {
+  it('fd-based Jobs check acquired rights independently of later pathnames', () => {
     const payload = (resource: Resource, mask: number): FilesystemPayload =>
       ({
         kind: 'fstatx',
@@ -125,26 +125,32 @@ describe('filesystem decisions', () => {
         result: undefined,
       }) as unknown as FilesystemPayload;
     const SIZE = 2;
-    expect(policy.checkJob(payload(fileResource(at('read/a.txt')), SIZE))).toBeUndefined();
-    expect(policy.checkJob(payload(fileResource(undefined), SIZE))).toEqual({
+    const admitted = open(at('read/a.txt'), 0);
+    expect(policy.checkJob(admitted)).toBeUndefined();
+    if (admitted.kind !== 'open') throw new Error('expected open');
+    expect(admitted.grant).toBe(1);
+    expect(
+      policy.checkJob(payload(fileResource(at('other/moved'), admitted.grant), SIZE)),
+    ).toBeUndefined();
+    expect(policy.checkJob(payload(fileResource(at('read/a.txt'), 2), SIZE))).toEqual({
       kind: 'permission-denied',
     });
-    expect(stderr()).toBe('Sandbox policy blocked file read: "<untracked resource>"\n');
-    // moonrun 0.1.20261104: every Resource has a FileGrant. Non-files are untracked, stdio is
+    expect(stderr()).toBe('');
+    // Non-files are untracked, stdio is
     // granted by the host, and the file kind alone is never checked.
     expect(policy.checkJob(payload({ kind: 'invalid' }, SIZE))).toEqual({
       kind: 'permission-denied',
     });
-    stderr();
+    expect(stderr()).toBe('Sandbox policy blocked file read: "<untracked resource>"\n');
     expect(policy.checkJob(payload({ kind: 'stdio', stream: 0 }, SIZE))).toBeUndefined();
     expect(policy.checkJob(payload(fileResource(undefined), 1))).toBeUndefined();
     expect(stderr()).toBe('');
   });
 
-  it('locks: shared needs nothing, exclusive needs write', () => {
+  it('locks: shared needs read, exclusive needs write', () => {
     const flock = (exclusive: boolean): FilesystemPayload => ({
       kind: 'flock',
-      resource: fileResource(at('read/a.txt')),
+      resource: fileResource(at('read/a.txt'), 1),
       exclusive,
     });
     expect(policy.checkJob(flock(false))).toBeUndefined();
@@ -152,10 +158,33 @@ describe('filesystem decisions', () => {
     stderr();
   });
 
-  it('read/write/fsync Jobs are not checked', () => {
-    expect(
-      policy.checkJob({ kind: 'fsync', resource: fileResource(undefined), dataOnly: false }),
-    ).toBeUndefined();
+  it('checks read, write and flush against the acquired resource grant', () => {
+    const denied = { kind: 'permission-denied' };
+    const readOnly = fileResource(undefined, 1);
+    const writeOnly = fileResource(undefined, 2);
+    const read = (resource: Resource) =>
+      policy.checkJob({
+        kind: 'stream-read',
+        resource,
+        len: 1,
+        position: -1n,
+        result: undefined,
+      });
+    const write = (resource: Resource) =>
+      policy.checkJob({
+        kind: 'stream-write',
+        resource,
+        data: Uint8Array.of(1),
+        position: -1n,
+      });
+    const flush = (resource: Resource) =>
+      policy.checkJob({ kind: 'fsync', resource, dataOnly: false });
+    expect(read(readOnly)).toBeUndefined();
+    expect(read(writeOnly)).toEqual(denied);
+    expect(write(readOnly)).toEqual(denied);
+    expect(write(writeOnly)).toBeUndefined();
+    expect(flush(readOnly)).toEqual(denied);
+    expect(flush(writeOnly)).toBeUndefined();
   });
 
   it('the Host Filesystem reports denials as `Permission denied: <path>`', () => {
@@ -313,13 +342,12 @@ describe('environment provisioning and inheritance', () => {
     expect(stderr()).toBe('');
   });
 
-  it('reads legacy .mbtx permissions (full YAML)', () => {
-    const { policy, stderr } = load(
-      '// policy:\n//   fs: &roots\n//     read: [read]\n//   process: { spawn: true }\nfn main {}\n',
-      'script.mbtx',
-    );
-    expect(policy.checkJob(open(at('read/a.txt'), 0))).toBeUndefined();
-    expect(policy.checkSpawn('anything', ['anything'])).toBeUndefined();
-    expect(stderr()).toBe('');
+  it('rejects the removed comment-based .mbtx permission syntax', () => {
+    expect(() =>
+      load(
+        '// policy:\n//   fs: &roots\n//     read: [read]\n//   process: { spawn: true }\nfn main {}\n',
+        'script.mbtx',
+      ),
+    ).toThrow('has no `permission` front matter');
   });
 });

@@ -1,13 +1,18 @@
 import type { HostError, Result } from './result.ts';
 
+/** Identity and lifetime of a read end duplicated into one or more children. */
+export interface StdinSource {
+  onGuestClose(close: () => void): void;
+}
+
 /** What one standard stream of a child is connected to (moonrun's posix_spawn file actions). */
 export type ChildStdio =
   /** No file action: the child inherits the parent's descriptor. */
   | { readonly kind: 'inherit' }
   /** `dup2` of a host descriptor onto the stream. */
   | { readonly kind: 'fd'; readonly fd: number }
-  /** A fresh host pipe whose parent side the kernel serves (its own pipes have no descriptor). */
-  | { readonly kind: 'pipe' }
+  /** A host pipe served by the kernel. Repeated stdin sources share the unread bytes. */
+  | { readonly kind: 'pipe'; readonly source?: StdinSource }
   /** stderr only: the same host pipe as a `pipe` stdout (`2>&1`), read through `stdout`. */
   | { readonly kind: 'stdout' };
 
@@ -58,7 +63,7 @@ export type ChildExit =
 
 export interface ChildProcess {
   readonly pid: number;
-  /** Present exactly for the streams requested as `pipe`. */
+  /** The bridge for a pipe input is returned only once, even after another child inherits it. */
   readonly stdin: ChildInput | undefined;
   readonly stdout: ChildOutput | undefined;
   readonly stderr: ChildOutput | undefined;

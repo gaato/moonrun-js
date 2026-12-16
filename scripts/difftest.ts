@@ -26,7 +26,7 @@
 // seed targets is a raw byte (non-UTF-8 names). `seed.from` is relative to the repo root.
 //
 // Only differences listed in docs/divergences.md are normalized (D1: wasm://wasm/<hash>),
-// plus the run's own pid and the temp working directory path.
+// plus the temp working directory path and the runner's PID in Rust panic headers.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -46,7 +46,7 @@ import {
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { jscStderr } from './comparison.ts';
+import { isJscPanicDifference, jscStderr, rustPanicHeader } from './comparison.ts';
 import { checkoutUpstream } from './upstream.ts';
 
 const repoRoot = path.resolve(import.meta.dirname, '..');
@@ -348,13 +348,12 @@ function execute(runner: string, c: Case, wasm: string, dir: string): Promise<Ou
 
 // ---------------------------------------------------------------- comparing
 
-/** Normalizes docs/divergences.md D1 plus this run's pid and temp directory. */
-function normalize(o: Outcome, dir: string, b: Buffer): string {
+/** Normalizes docs/divergences.md D1 plus this run's temp directory. */
+function normalize(dir: string, b: Buffer): string {
   return b
     .toString('latin1')
     .replaceAll(dir, '<cwd>')
-    .replace(/wasm:\/\/wasm\/[0-9a-f]+/g, 'wasm://wasm/<D1>')
-    .replace(new RegExp(`(?<![0-9:])${o.pid}(?![0-9:])`, 'g'), '<pid>');
+    .replace(/wasm:\/\/wasm\/[0-9a-f]+/g, 'wasm://wasm/<D1>');
 }
 
 function firstDifference(a: string, b: string): string {
@@ -398,8 +397,12 @@ function compare(
   const text = (name: 'stdout' | 'stderr'): void => {
     const normal = (value: string): string =>
       name === 'stderr' && runtime === 'bun' ? jscStderr(value) : value;
-    const rawA = normalize(ref, dir, ref[name]);
-    const rawB = programName(normalize(js, dir, js[name]));
+    const normalized = (outcome: Outcome): string => {
+      const value = normalize(dir, outcome[name]);
+      return name === 'stderr' ? rustPanicHeader(value, outcome.pid) : value;
+    };
+    const rawA = normalized(ref);
+    const rawB = programName(normalized(js));
     if (rawA !== rawB) rawFields.push(name);
     const a = normal(rawA);
     const b = normal(rawB);
@@ -422,7 +425,14 @@ function compare(
   }
   let cls: Verdict['cls'] = 'identical';
   if (fields.length > 0) {
-    if ((c.divergences ?? []).some((d) => d !== 'D5')) {
+    if (
+      runtime === 'bun' &&
+      rawFields.length === 1 &&
+      fields[0] === 'stdout' &&
+      isJscPanicDifference(c.id, normalize(dir, ref.stdout), normalize(dir, js.stdout))
+    ) {
+      cls = 'known';
+    } else if ((c.divergences ?? []).some((d) => d !== 'D5')) {
       cls = 'known';
     } else if (c.divergences?.includes('D5') === true && c.area === 'cli-identity') {
       cls = 'known';

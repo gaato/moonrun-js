@@ -133,6 +133,8 @@ export class PipeEnd implements Pollable {
   /** `O_NONBLOCK`; set at creation or by poll registration. */
   nonblocking: boolean;
   #holders = 1;
+  #inputBridges = 0;
+  #guestClose: (() => void) | undefined;
 
   constructor(pipe: Pipe, side: PipeSide, nonblocking: boolean) {
     this.pipe = pipe;
@@ -148,11 +150,31 @@ export class PipeEnd implements Pollable {
     this.#holders++;
   }
 
+  /** A host relay may keep reading after the guest has closed its final descriptor. */
+  retainInput(): () => void {
+    this.retain();
+    this.#inputBridges++;
+    return () => {
+      this.#inputBridges--;
+      this.release();
+    };
+  }
+
+  onGuestClose(close: () => void): void {
+    if (this.#holders === this.#inputBridges) close();
+    else this.#guestClose = close;
+  }
+
   release(): void {
     if (this.#holders === 0) {
       return;
     }
     this.#holders--;
+    if (this.#holders === this.#inputBridges) {
+      const close = this.#guestClose;
+      this.#guestClose = undefined;
+      close?.();
+    }
     if (this.#holders === 0) {
       if (this.side === 'read') {
         this.pipe.closeReader();

@@ -1,4 +1,4 @@
-// upstream: moonbitlang/moon@940aa18df6db921386e87e16fa94b84fa267864b crates/moonrun/src/policy/mod.rs (rewrites: std-os ×1, std-fs ×16)
+// upstream: moonbitlang/moon@454d7df791339b2ef343aaca29903cce401f665c crates/moonrun/src/policy/mod.rs (rewrites: std-os ×1, std-fs ×16)
 // moon: The build system and package manager for MoonBit.
 // Copyright (C) 2026 International Digital Economy Academy
 //
@@ -40,7 +40,7 @@ pub(crate) use source::{LoadedPolicy, read_file};
 
 #[cfg(test)]
 use self::config::PolicyConfig;
-pub(crate) use self::fs::{FsIntents, FsPolicy};
+pub(crate) use self::fs::{AccessRights, FsPolicy};
 pub(crate) use self::net::{NetOperation, NetPolicy, ResolvedConnectRule};
 pub(crate) use self::process::ProcessPolicy;
 use self::{fs::FsRules, net::NetRules, process::ProcessRules};
@@ -63,6 +63,19 @@ pub(crate) struct Policy(Arc<[Rules]>);
 pub(crate) enum InheritedPolicyInput {
     Resolved(Policy),
     Transfer(Vec<u8>),
+}
+
+impl InheritedPolicyInput {
+    fn resolve_with(&self, additional: Option<Policy>) -> anyhow::Result<Policy> {
+        let inherited = match self {
+            Self::Resolved(policy) => policy.clone(),
+            Self::Transfer(contents) => Policy::from_transfer(contents)?,
+        };
+        Ok(match additional {
+            Some(additional) => inherited.intersect(additional),
+            None => inherited,
+        })
+    }
 }
 
 /// One policy source's compiled rules, with filesystem roots already resolved.
@@ -89,6 +102,31 @@ impl Policy {
             net: Arc::new(net),
             process: Arc::new(process),
         }]))
+    }
+
+    /// An absent child policy adds no restrictions. An explicitly empty policy
+    /// contributes its deny-by-default rule group like any other selected policy.
+    pub(crate) fn for_run(
+        inherited: Option<&InheritedPolicyInput>,
+        selected: Option<&Self>,
+    ) -> anyhow::Result<Option<Self>> {
+        let selected = selected.cloned();
+        match inherited {
+            Some(inherited) => Ok(Some(inherited.resolve_with(selected)?)),
+            None => Ok(selected),
+        }
+    }
+
+    pub(crate) fn from_delegation(
+        host: Option<&InheritedPolicyInput>,
+        contents: &[u8],
+    ) -> anyhow::Result<Self> {
+        // Report a malformed incoming transfer before inspecting the host policy.
+        let delegated = Self::from_transfer(contents)?;
+        match host {
+            Some(host) => host.resolve_with(Some(delegated)),
+            None => Ok(delegated),
+        }
     }
 
     /// Intersect complete policies without I/O, parsing, or Env provisioning.
@@ -169,25 +207,34 @@ mod tests {
     use super::*;
     use crate::async_host::AsyncHostError;
 
+    use crate::filesystem::{CreateMode, OpenAccess};
+
     fn check_ambient_open(
         policy: Option<Policy>,
         path: &OsStr,
-        access: i32,
-        create_mode: i32,
+        access: OpenAccess,
+        create: CreateMode,
     ) -> AsyncHostResult<()> {
-        policy
-            .as_ref()
-            .map(Policy::filesystem)
-            .map_or(Ok(()), |policy| {
-                policy.authorize(
-                    Some(Path::new(path)),
-                    FsIntents::for_open(access, create_mode),
-                    &format!("{:?}", path),
-                )
-            })
+        crate::filesystem::HostFs::with_policy(
+            policy.as_ref().map(Policy::filesystem),
+            Arc::new(crate::runtime::Env::ambient()),
+            Arc::new(crate::runtime::WorkingDirectory::Ambient),
+        )
+        .authorize(crate::filesystem::FsOperation::Open {
+            path: crate::filesystem::FsPath::Cwd(path),
+            access: Some(access),
+            create: Some(create),
+            append: false,
+            read_metadata: false,
+        })
+        .map(|_| ())
+        .map_err(Into::into)
     }
 
-    fn check_network_connect(policy: Option<Policy>, addr: &[u8]) -> AsyncHostResult<()> {
+    fn check_network_connect(
+        policy: Option<Policy>,
+        addr: std::net::SocketAddr,
+    ) -> AsyncHostResult<()> {
         policy
             .as_ref()
             .map(Policy::network)
@@ -243,7 +290,13 @@ fn main {}
         .unwrap();
         let allowed = crate::os::fs::canonicalize(allowed).unwrap();
 
-        check_ambient_open(Some(policy), allowed.as_os_str(), 0, 0).unwrap();
+        check_ambient_open(
+            Some(policy),
+            allowed.as_os_str(),
+            OpenAccess::Read,
+            CreateMode::Open,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -283,17 +336,17 @@ fn main {}
             &crate::runtime::Env::ambient(),
         )
         .unwrap();
-        let contents = policy.open_transfer().unwrap().read().unwrap();
+        let contents = policy.to_transfer().unwrap();
 
         assert!(!String::from_utf8_lossy(&contents).contains(secret));
         let inherited = Policy::from_transfer(&contents).unwrap();
         let fs = inherited.filesystem();
-        fs.authorize(Some(&canonical_read), FsIntents::read(), "read")
+        fs.authorize(Some(&canonical_read), AccessRights::READ, "read")
             .unwrap();
-        fs.authorize(Some(&canonical_write), FsIntents::write(), "write")
+        fs.authorize(Some(&canonical_write), AccessRights::WRITE, "write")
             .unwrap();
         assert!(
-            fs.authorize(Some(&canonical_write), FsIntents::read(), "read")
+            fs.authorize(Some(&canonical_write), AccessRights::READ, "read")
                 .is_err()
         );
         inherited
@@ -310,7 +363,7 @@ fn main {}
         let source = tmp.path().join("policy.json");
         crate::os::fs::write(&source, r#"{"process":{"spawn":false}}"#).unwrap();
         let (parent, _) = load_file(&source).unwrap();
-        let contents = parent.open_transfer().unwrap().read().unwrap();
+        let contents = parent.to_transfer().unwrap();
 
         crate::os::fs::write(&source, r#"{"process":{"spawn":true}}"#).unwrap();
         let inherited = Policy::from_transfer(&contents).unwrap();
@@ -335,7 +388,13 @@ fn main {}
     fn no_policy_leaves_fs_unrestricted() {
         let policy: Option<Policy> = None;
 
-        check_ambient_open(policy, OsStr::new("missing-parent/new.txt"), 1, 4).unwrap();
+        check_ambient_open(
+            policy,
+            OsStr::new("missing-parent/new.txt"),
+            OpenAccess::Write,
+            CreateMode::Exclusive,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -353,8 +412,13 @@ fn main {}
         )
         .unwrap();
 
-        let error = check_ambient_open(Some(policy), OsStr::new("missing-parent/new.txt"), 1, 4)
-            .unwrap_err();
+        let error = check_ambient_open(
+            Some(policy),
+            OsStr::new("missing-parent/new.txt"),
+            OpenAccess::Write,
+            CreateMode::Exclusive,
+        )
+        .unwrap_err();
         assert_eq!(error, AsyncHostError::PermissionDenied);
     }
 
@@ -374,7 +438,13 @@ fn main {}
         .unwrap();
         let denied = tmp.path().join("new.txt");
 
-        let error = check_ambient_open(Some(policy), denied.as_os_str(), 1, 4).unwrap_err();
+        let error = check_ambient_open(
+            Some(policy),
+            denied.as_os_str(),
+            OpenAccess::Write,
+            CreateMode::Exclusive,
+        )
+        .unwrap_err();
         assert_eq!(error, AsyncHostError::PermissionDenied);
     }
 
@@ -382,7 +452,7 @@ fn main {}
     fn no_policy_leaves_net_unrestricted() {
         let policy: Option<Policy> = None;
 
-        check_network_connect(policy, &ipv4_addr(Ipv4Addr::LOCALHOST, 443)).unwrap();
+        check_network_connect(policy, (Ipv4Addr::LOCALHOST, 443).into()).unwrap();
     }
 
     #[test]
@@ -406,7 +476,7 @@ fn main {}
         .unwrap();
 
         let error =
-            check_network_connect(Some(policy), &ipv4_addr(Ipv4Addr::LOCALHOST, 443)).unwrap_err();
+            check_network_connect(Some(policy), (Ipv4Addr::LOCALHOST, 443).into()).unwrap_err();
         assert_eq!(error, AsyncHostError::PermissionDenied);
     }
 
@@ -426,7 +496,7 @@ fn main {}
         .unwrap();
 
         let error =
-            check_network_connect(Some(policy), &ipv4_addr(Ipv4Addr::LOCALHOST, 443)).unwrap_err();
+            check_network_connect(Some(policy), (Ipv4Addr::LOCALHOST, 443).into()).unwrap_err();
         assert_eq!(error, AsyncHostError::PermissionDenied);
     }
 
@@ -516,12 +586,6 @@ fn main {}
         check_process_spawn(Some(policy), OsStr::new("program.exe")).unwrap();
     }
 
-    fn ipv4_addr(ip: Ipv4Addr, port: u16) -> Box<[u8]> {
-        let mut addr = vec![0; crate::async_sys::socket::ipv4_addr_size() as usize];
-        crate::async_sys::socket::init_ip_addr(&mut addr, u32::from(ip), u32::from(port)).unwrap();
-        addr.into_boxed_slice()
-    }
-
     #[cfg(unix)]
     #[test]
     fn inherited_roots_do_not_follow_replaced_symlinks() {
@@ -533,7 +597,7 @@ fn main {}
         let file = directory.path().join("policy.json");
         crate::os::fs::write(&file, r#"{"fs":{"read":["allowed"]}}"#).unwrap();
         let (parent, _) = load_file(&file).unwrap();
-        let contents = parent.open_transfer().unwrap().read().unwrap();
+        let contents = parent.to_transfer().unwrap();
         crate::os::fs::rename(&allowed, directory.path().join("moved")).unwrap();
         crate::os::unix::fs::symlink(&outside, &allowed).unwrap();
         let child = Policy::from_transfer(&contents).unwrap();
@@ -541,7 +605,7 @@ fn main {}
         assert_eq!(
             child
                 .filesystem()
-                .authorize(Some(&target), FsIntents::read(), "secret"),
+                .authorize(Some(&target), AccessRights::READ, "secret"),
             Err(AsyncHostError::PermissionDenied)
         );
         crate::os::fs::remove_file(&allowed).unwrap();

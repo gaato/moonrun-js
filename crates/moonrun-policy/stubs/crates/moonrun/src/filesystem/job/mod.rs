@@ -1,188 +1,173 @@
-//! STUB (moonrun-js, not an upstream file; copied here by scripts/sync-upstream.ts).
-//!
-//! Upstream `filesystem/job/**` runs the filesystem syscalls of the async Jobs; in
-//! moonrun-js the Jobs run in the TypeScript kernel. `filesystem/mod.rs` declares
-//! `mod job;` and re-exports `job::Job` (the `stdio-reexport` rewrite replaces `stdio_kind` with the WASI
-//! check below), so that name is the bridge: as a
-//! child of `filesystem` this module can reach `HostFs`'s `pub(super)` checks.
-//! `Job` here keeps only what `Job::check_policy` looks at, and `check_policy` with its
-//! helpers mirrors upstream `filesystem/job/mod.rs` `check_policy`,
-//! `check_file_policy` and `check_path_metadata_policy` (moon 940aa18); keep the
-//! mapping in step when the pin moves.
-//!
-//! Two inputs differ in form only. A Resource's `FileGrant` arrives as the kernel's
-//! record (stdio, untracked, or the canonical path saved when the file was opened),
-//! and a parent directory arrives as that saved path instead of a handle whose path
-//! upstream queries from the OS (`directory_path_for_policy`); an unknown path is
-//! `None`, which a policy denies for a relative name as upstream's lookup failure does.
+//! Map kernel payloads to the operations in moonrun filesystem/job/runner.rs.
+//! The native resource table lives in the TS kernel. A grant comes back as
+//! access bits captured on open. Only a relative lookup through a directory
+//! needs its base path, never a metadata or locking check on the file itself.
 
-use std::ffi::{OsStr, OsString};
-use std::path::{Path, PathBuf};
+use super::{
+    CreateMode, FileGrant, FsError, FsOperation as Op, FsPath, FsTarget, HostFs, OpenAccess, os,
+};
+use crate::policy::AccessRights;
+use std::ffi::OsStr;
+use std::path::Path;
 
-use super::host::HostFs;
-use super::{FileGrant, FileOperation};
-use crate::abi::Grant;
-use crate::async_host::AsyncHostResult;
-use crate::policy::FsIntents;
+const STAT_FILE_KIND: u32 = 0x0001;
+const STAT_OPEN_IDENTITY: u32 = STAT_FILE_KIND | 0x0004 | 0x0008;
 
-/// `stat::STAT_OPEN_IDENTITY` (file kind | device id | file id).
-pub(crate) const STAT_OPEN_IDENTITY: u32 = 0x0001 | 0x0004 | 0x0008;
-/// `stat::STAT_FILE_KIND`.
-pub(crate) const STAT_FILE_KIND: u32 = 0x0001;
+pub(crate) fn acquired(bits: u32) -> FileGrant {
+    FileGrant::acquired(match bits {
+        1 => AccessRights::READ,
+        2 => AccessRights::WRITE,
+        3 => AccessRights::READ_WRITE,
+        _ => AccessRights::NONE,
+    })
+}
 
-/// `Resource::file_grant` from the kernel's record (`crate::abi::Grant`).
-fn file_grant(grant: &Grant) -> FileGrant {
-    match grant {
-        Grant::Stdio => FileGrant::STDIO,
-        Grant::Opened(path) => FileGrant::from_opened_path(path.clone()),
-        Grant::Untracked => FileGrant::UNTRACKED,
+pub(crate) fn bits(rights: AccessRights) -> u8 {
+    u8::from(rights.contains(AccessRights::READ))
+        | (u8::from(rights.contains(AccessRights::WRITE)) << 1)
+}
+
+fn rename<'a>(source: &'a OsStr, destination: &'a OsStr, replace: bool) -> Op<'a> {
+    Op::Rename {
+        source: FsPath::Cwd(source),
+        destination: FsPath::Cwd(destination),
+        options: os::RenameOptions {
+            replace,
+            cross_device: os::CrossDevice::Reject,
+        },
     }
 }
 
-pub(crate) struct Job {
-    kind: Kind,
+pub(crate) enum Job<'a> {
+    Open {
+        path: &'a OsStr,
+        access: i32,
+        create: i32,
+        append: bool,
+        mask: u32,
+    },
+    FileMetadata(FileGrant, Option<u32>),
+    PathMetadata {
+        parent: Option<Option<&'a Path>>,
+        path: &'a OsStr,
+        follow: bool,
+    },
+    Read(&'a OsStr),
+    Watch(&'a OsStr),
+    Access(&'a OsStr, i32),
+    Chmod(&'a OsStr),
+    Lock(FileGrant, bool),
+    Remove(&'a OsStr),
+    Rename(&'a OsStr, &'a OsStr, bool),
+    Symlink(&'a OsStr, &'a OsStr),
+    Mkdir(&'a OsStr, u32),
+    Rmdir(&'a OsStr),
+    Flush(FileGrant),
+    ListDirectory(FileGrant),
+    ReadResource(FileGrant),
+    WriteResource(FileGrant),
 }
 
-enum Kind {
-    Open { filename: OsString, access: i32, create_mode: i32, mask: u32 },
-    /// `Fstatx` (with its request mask), `FileSize` and `FileTime` (`mask` None).
-    FileMetadata { file: Grant, mask: Option<u32> },
-    /// `Statx`, `FileKindByPath`; `parent` is `Some(saved path)` for a parent handle.
-    StatPath { parent: Option<Option<PathBuf>>, path: OsString, follow_symlink: bool },
-    FileTimeByPath { path: OsString, follow_symlink: bool },
-    /// `Realpath`, `InotifyAddWatch`.
-    Metadata { path: OsString },
-    Access { path: OsString, access: i32 },
-    Chmod { path: OsString },
-    Flock { file: Grant, exclusive: bool },
-    Remove { path: OsString },
-    Rename { old_path: OsString, new_path: OsString },
-    /// `Symlink`, `Mkdir`, `Rmdir`.
-    WriteEntry { path: OsString },
-    /// `Read`, `Write`, `ReadConsole`, `WriteConsole`, `Fsync`, `Readdir`.
-    Unchecked,
-}
-
-impl Job {
-    /// `Job::open` without a parent; `mask` is the stat request mask.
-    pub(crate) fn open(filename: OsString, access: i32, create_mode: i32, mask: u32) -> Self {
-        Self { kind: Kind::Open { filename, access, create_mode, mask } }
-    }
-
-    /// `Job::fstatx` (`Some(mask)`), `Job::file_size`, `Job::file_time` (`None`).
-    pub(crate) fn file_metadata(file: Grant, mask: Option<u32>) -> Self {
-        Self { kind: Kind::FileMetadata { file, mask } }
-    }
-
-    pub(crate) fn stat_path(parent: Option<Option<PathBuf>>, path: OsString, follow_symlink: bool) -> Self {
-        Self { kind: Kind::StatPath { parent, path, follow_symlink } }
-    }
-
-    pub(crate) fn file_time_by_path(path: OsString, follow_symlink: bool) -> Self {
-        Self { kind: Kind::FileTimeByPath { path, follow_symlink } }
-    }
-
-    pub(crate) fn path_metadata(path: OsString) -> Self {
-        Self { kind: Kind::Metadata { path } }
-    }
-
-    pub(crate) fn access(path: OsString, access: i32) -> Self {
-        Self { kind: Kind::Access { path, access } }
-    }
-
-    pub(crate) fn chmod(path: OsString) -> Self {
-        Self { kind: Kind::Chmod { path } }
-    }
-
-    pub(crate) fn flock(file: Grant, exclusive: bool) -> Self {
-        Self { kind: Kind::Flock { file, exclusive } }
-    }
-
-    pub(crate) fn remove(path: OsString) -> Self {
-        Self { kind: Kind::Remove { path } }
-    }
-
-    pub(crate) fn rename(old_path: OsString, new_path: OsString) -> Self {
-        Self { kind: Kind::Rename { old_path, new_path } }
-    }
-
-    pub(crate) fn write_entry(path: OsString) -> Self {
-        Self { kind: Kind::WriteEntry { path } }
-    }
-
-    pub(crate) fn unchecked() -> Self {
-        Self { kind: Kind::Unchecked }
-    }
-
-    pub(crate) fn check_policy(&self, filesystem: &HostFs) -> AsyncHostResult<()> {
-        match &self.kind {
-            Kind::Open { filename, access, create_mode, mask } => {
-                filesystem.authorize_open(filename, *access, *create_mode)?;
-                if mask & !STAT_OPEN_IDENTITY != 0 {
-                    filesystem.authorize_metadata(filename)?;
-                }
-                Ok(())
-            }
-            Kind::FileMetadata { file, mask } => check_file_policy(
-                filesystem,
-                file,
-                if *mask == Some(STAT_FILE_KIND) { FileOperation::Kind } else { FileOperation::Metadata },
-            ),
-            Kind::StatPath { parent, path, follow_symlink } => check_path_metadata_policy(
-                filesystem,
-                parent.as_ref().map(Option::as_deref),
+impl Job<'_> {
+    pub(crate) fn check_policy(&self, fs: &HostFs) -> Result<AccessRights, FsError> {
+        let joined;
+        let operation = match self {
+            Self::Open {
                 path,
-                *follow_symlink,
-            ),
-            Kind::FileTimeByPath { path, follow_symlink } => {
-                check_path_metadata_policy(filesystem, None, path, *follow_symlink)
+                access,
+                create,
+                append,
+                mask,
+            } => Op::Open {
+                path: FsPath::Cwd(path),
+                access: match access {
+                    0 => Some(OpenAccess::Read),
+                    1 => Some(OpenAccess::Write),
+                    2 => Some(OpenAccess::ReadWrite),
+                    3 => Some(OpenAccess::ListDirectory),
+                    _ => None,
+                },
+                create: match create {
+                    0 => Some(CreateMode::Open),
+                    1 => Some(CreateMode::Truncate),
+                    2 => Some(CreateMode::Create),
+                    3 => Some(CreateMode::CreateOrTruncate),
+                    4 => Some(CreateMode::Exclusive),
+                    _ => None,
+                },
+                append: *append,
+                read_metadata: mask & !STAT_OPEN_IDENTITY != 0,
+            },
+            Self::FileMetadata(file, Some(STAT_FILE_KIND)) => Op::Kind(FsTarget::File(file)),
+            Self::FileMetadata(file, _) => Op::Metadata(FsTarget::File(file)),
+            Self::PathMetadata {
+                parent,
+                path,
+                follow,
+            } => {
+                let target = match parent {
+                    None => FsPath::Cwd(path),
+                    Some(Some(base)) => {
+                        joined = base.join(path);
+                        FsPath::Cwd(joined.as_os_str())
+                    }
+                    // Unknown parent: do not fall back to cwd. The directory
+                    // adapter refuses to recover a path from an invalid handle.
+                    Some(None) => FsPath::AtHandle {
+                        directory: -1,
+                        path,
+                    },
+                };
+                if *follow {
+                    Op::Metadata(FsTarget::Path(target))
+                } else {
+                    Op::InspectEntry(target)
+                }
             }
-            Kind::Metadata { path } => filesystem.authorize_metadata(path).map_err(Into::into),
-            Kind::Access { path, access } => filesystem.authorize_access(path, *access).map_err(Into::into),
-            Kind::Chmod { path } => filesystem.authorize_write(path).map_err(Into::into),
-            Kind::Flock { file, exclusive } => {
-                check_file_policy(filesystem, file, FileOperation::Lock { exclusive: *exclusive })
-            }
-            Kind::Remove { path } => filesystem.authorize_remove(path).map_err(Into::into),
-            Kind::Rename { old_path, new_path } => {
-                filesystem.authorize_rename(old_path, new_path).map_err(Into::into)
-            }
-            Kind::WriteEntry { path } => filesystem.authorize_write_entry(path).map_err(Into::into),
-            Kind::Unchecked => Ok(()),
-        }
+            Self::Read(path) => Op::Read(FsPath::Cwd(path)),
+            Self::Watch(path) => Op::Watch(FsTarget::Path(FsPath::Cwd(path))),
+            Self::Access(path, access) => Op::AccessCheck {
+                path: FsPath::Cwd(path),
+                access: *access,
+            },
+            Self::Chmod(path) => Op::Chmod(FsPath::Cwd(path)),
+            Self::Lock(file, exclusive) => Op::Lock {
+                file,
+                exclusive: *exclusive,
+            },
+            Self::Remove(path) => Op::RemoveEntry(FsPath::Cwd(path)),
+            Self::Rename(from, to, replace) => rename(from, to, *replace),
+            Self::Symlink(path, target) => Op::CreateSymlink {
+                path: FsPath::Cwd(path),
+                target,
+                force_symlink: false,
+            },
+            Self::Mkdir(path, mode) => Op::CreateDirectory {
+                path: FsPath::Cwd(path),
+                mode: Some(*mode),
+            },
+            Self::Rmdir(path) => Op::RemoveDirectory(FsPath::Cwd(path)),
+            Self::Flush(file) => Op::Flush(file),
+            Self::ListDirectory(file) => Op::ListDirectory(FsTarget::File(file)),
+            Self::ReadResource(file) => Op::ReadResource(file),
+            Self::WriteResource(file) => Op::WriteResource(file),
+        };
+        fs.authorize(operation)
     }
 }
 
-fn check_file_policy(filesystem: &HostFs, file: &Grant, operation: FileOperation) -> AsyncHostResult<()> {
-    filesystem.authorize_file(&file_grant(file), operation).map_err(Into::into)
-}
-
-fn check_path_metadata_policy(
-    filesystem: &HostFs,
-    parent: Option<Option<&Path>>,
-    path: &OsStr,
-    follow_symlink: bool,
-) -> AsyncHostResult<()> {
-    match (parent, follow_symlink) {
-        (None, true) => filesystem.authorize_metadata(path).map_err(Into::into),
-        (None, false) => filesystem.authorize_entry_metadata(path).map_err(Into::into),
-        (Some(base), follow_symlink) => if follow_symlink {
-            filesystem.authorize_path_at(base, path, FsIntents::read())
-        } else {
-            filesystem.authorize_entry_at(base, path, FsIntents::read())
-        }
-        .map_err(Into::into),
-    }
-}
-
-
-/// The authorization each WASI path operation performs through HostFs (moon 940aa18
+/// The authorization each WASI path operation performs through HostFs (moon 454d7df
 /// `wasi/mod.rs`): `base` is the directory descriptor's path, `path` the guest's path
 /// relative to it, `host_path` the resolved host path. moonrun-js performs the
 /// operation itself after this check.
 pub(crate) enum WasiCheck<'a> {
     /// `HostFs::open_file_at` with these `FileOpenOptions` (read, any write effect).
-    OpenFileAt { base: &'a Path, path: &'a OsStr, read: bool, write: bool },
+    OpenFileAt {
+        base: &'a Path,
+        path: &'a OsStr,
+        read: bool,
+        write: bool,
+    },
     /// `HostFs::open_directory_at`.
     OpenDirectoryAt { base: &'a Path, path: &'a OsStr },
     /// `HostFs::read_link`.
@@ -190,35 +175,68 @@ pub(crate) enum WasiCheck<'a> {
     /// `HostFs::create_directory`.
     CreateDirectory { host_path: &'a OsStr },
     /// `HostFs::rename`.
-    Rename { old_host_path: &'a OsStr, new_host_path: &'a OsStr },
+    Rename {
+        old_host_path: &'a OsStr,
+        new_host_path: &'a OsStr,
+    },
     /// `HostFs::remove_directory_at` / `HostFs::unlink_file_at`.
     RemoveAt { base: &'a Path, path: &'a OsStr },
     /// `HostFs::read_directory`.
     ReadDirectory { host_path: &'a OsStr },
 }
 
-/// `relative_path(base, path)` of host.rs for a Unix relative guest path: kept as is,
+/// `relative_path(base, path)` of host/directory.rs for a Unix relative guest path: kept as is,
 /// `.` when empty. (An absolute guest path resolves to itself.)
 fn relative(path: &OsStr) -> &OsStr {
-    if path.is_empty() { OsStr::new(".") } else { path }
+    if path.is_empty() {
+        OsStr::new(".")
+    } else {
+        path
+    }
 }
 
-pub(crate) fn check_wasi(filesystem: &HostFs, check: WasiCheck<'_>) -> Result<(), super::FsError> {
-    match check {
-        WasiCheck::OpenFileAt { base, path, read, write } => {
-            filesystem.authorize_path_at(Some(base), relative(path), FsIntents::new(read, write))
+pub(crate) fn check_wasi(filesystem: &HostFs, check: WasiCheck<'_>) -> Result<(), FsError> {
+    let joined;
+    let op = match check {
+        WasiCheck::OpenFileAt {
+            base,
+            path,
+            read,
+            write,
+        } => {
+            joined = base.join(relative(path));
+            Op::Open {
+                path: FsPath::Cwd(joined.as_os_str()),
+                access: Some(match (read, write) {
+                    (true, true) => OpenAccess::ReadWrite,
+                    (false, true) => OpenAccess::Write,
+                    _ => OpenAccess::Read,
+                }),
+                create: Some(CreateMode::Open),
+                append: false,
+                read_metadata: false,
+            }
         }
         WasiCheck::OpenDirectoryAt { base, path } => {
-            filesystem.authorize_path_at(Some(base), relative(path), FsIntents::read())
+            joined = base.join(relative(path));
+            Op::ListDirectory(FsTarget::Path(FsPath::Cwd(joined.as_os_str())))
         }
-        WasiCheck::ReadLink { host_path } => filesystem.authorize_entry_metadata(host_path),
-        WasiCheck::CreateDirectory { host_path } => filesystem.authorize_write_entry(host_path),
-        WasiCheck::Rename { old_host_path, new_host_path } => {
-            filesystem.authorize_rename(old_host_path, new_host_path)
-        }
+        WasiCheck::ReadLink { host_path } => Op::InspectEntry(FsPath::Cwd(host_path)),
+        WasiCheck::CreateDirectory { host_path } => Op::CreateDirectory {
+            path: FsPath::Cwd(host_path),
+            mode: None,
+        },
+        WasiCheck::Rename {
+            old_host_path,
+            new_host_path,
+        } => rename(old_host_path, new_host_path, true),
         WasiCheck::RemoveAt { base, path } => {
-            filesystem.authorize_entry_at(Some(base), relative(path), FsIntents::write())
+            joined = base.join(relative(path));
+            Op::RemoveEntry(FsPath::Cwd(joined.as_os_str()))
         }
-        WasiCheck::ReadDirectory { host_path } => filesystem.authorize_read(host_path),
-    }
+        WasiCheck::ReadDirectory { host_path } => {
+            Op::ListDirectory(FsTarget::Path(FsPath::Cwd(host_path)))
+        }
+    };
+    filesystem.authorize(op).map(drop)
 }

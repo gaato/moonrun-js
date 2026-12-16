@@ -1,4 +1,4 @@
-// upstream: moonbitlang/moon@940aa18df6db921386e87e16fa94b84fa267864b crates/moonrun/src/policy/transfer.rs (rewrites: std-os ×1, serde-os-string-path ×1, serde-os-string-base ×2)
+// upstream: moonbitlang/moon@454d7df791339b2ef343aaca29903cce401f665c crates/moonrun/src/policy/transfer.rs (rewrites: std-os ×1, serde-os-string-path ×1, serde-os-string-base ×2)
 // moon: The build system and package manager for MoonBit.
 // Copyright (C) 2026 International Digital Economy Academy
 //
@@ -144,7 +144,7 @@ pub(super) struct Command {
 }
 
 impl Policy {
-    pub(crate) fn from_transfer(contents: &[u8]) -> anyhow::Result<Self> {
+    pub(super) fn from_transfer(contents: &[u8]) -> anyhow::Result<Self> {
         let transfer: Transfer =
             serde_json::from_slice(contents).context("failed to decode inherited policy")?;
         anyhow::ensure!(transfer.version == 3, "unsupported policy transfer version");
@@ -184,8 +184,12 @@ impl Policy {
 
     pub(crate) fn open_transfer(
         &self,
+        host_temp_dir: Option<&std::path::Path>,
     ) -> std::io::Result<moonutil::policy_transport::PolicyTransfer> {
-        let mut file = tempfile::tempfile()?;
+        let mut file = match host_temp_dir {
+            Some(dir) => tempfile::tempfile_in(dir)?,
+            None => tempfile::tempfile()?,
+        };
         file.write_all(&self.to_transfer()?)?;
         file.flush()?;
         file.rewind()?;
@@ -196,6 +200,7 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy::AccessRights;
     use crate::policy::config::PolicyConfig;
 
     fn compile(config: PolicyConfig) -> Policy {
@@ -218,7 +223,7 @@ mod tests {
     #[test]
     fn inheritance_transport_is_not_a_user_policy_document() {
         let rules = compile(PolicyConfig::default());
-        let contents = rules.open_transfer().unwrap().read().unwrap();
+        let contents = rules.to_transfer().unwrap();
         assert!(serde_json::from_slice::<PolicyConfig>(&contents).is_err());
         let value: serde_json::Value = serde_json::from_slice(&contents).unwrap();
         assert!(value.get("env").is_none());
@@ -238,15 +243,15 @@ mod tests {
             "process":{"allow":[{"program":"a program", "args_prefix":["", "a b", "quote\"", "slash\\"]}]}
         }"#;
         let rules = compile(serde_json::from_slice(input).unwrap());
-        let encoded = rules.open_transfer().unwrap().read().unwrap();
+        let encoded = rules.to_transfer().unwrap();
         let decoded = Policy::from_transfer(&encoded).unwrap();
-        assert_eq!(decoded.open_transfer().unwrap().read().unwrap(), encoded);
+        assert_eq!(decoded.to_transfer().unwrap(), encoded);
         for rules in [rules, decoded] {
             rules
                 .filesystem()
                 .authorize(
                     Some(std::path::Path::new("file")),
-                    crate::policy::FsIntents::read(),
+                    AccessRights::READ,
                     "file",
                 )
                 .unwrap();
@@ -255,7 +260,7 @@ mod tests {
                     .filesystem()
                     .authorize(
                         Some(std::path::Path::new("file")),
-                        crate::policy::FsIntents::write(),
+                        AccessRights::WRITE,
                         "file"
                     )
                     .is_err()
@@ -286,7 +291,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let contents = rules.open_transfer().unwrap().read().unwrap();
+        let contents = rules.to_transfer().unwrap();
         let decoded = Policy::from_transfer(&contents).unwrap();
         for rules in [rules, decoded] {
             rules
@@ -333,7 +338,7 @@ mod tests {
     #[test]
     fn transfer_rejects_unknown_versions_fields_and_invalid_rules() {
         let rules = compile(PolicyConfig::default());
-        let contents = rules.open_transfer().unwrap().read().unwrap();
+        let contents = rules.to_transfer().unwrap();
         let original: serde_json::Value = serde_json::from_slice(&contents).unwrap();
         for (pointer, value) in [
             ("/version", serde_json::json!(99)),
@@ -393,17 +398,17 @@ mod tests {
             NetRules::from_config(Default::default()).unwrap(),
             ProcessRules::from_config(Default::default()).unwrap(),
         );
-        let contents = rules.open_transfer().unwrap().read().unwrap();
+        let contents = rules.to_transfer().unwrap();
         let decoded = Policy::from_transfer(&contents).unwrap();
         decoded
             .filesystem()
-            .authorize(Some(&root), crate::policy::FsIntents::read(), "allowed")
+            .authorize(Some(&root), AccessRights::READ, "allowed")
             .unwrap();
         let other = std::path::PathBuf::from("/not-required-to-exist/allowed-�");
         assert!(
             decoded
                 .filesystem()
-                .authorize(Some(&other), crate::policy::FsIntents::read(), "other")
+                .authorize(Some(&other), AccessRights::READ, "other")
                 .is_err()
         );
     }
@@ -411,7 +416,12 @@ mod tests {
     #[test]
     fn inherited_transfer_outlives_the_canonical_representation() {
         let inheritance = compile(PolicyConfig::default());
-        let transfer = inheritance.open_transfer().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            inheritance.open_transfer(Some(&tmp.path().join("missing"))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        ));
+        let transfer = inheritance.open_transfer(Some(tmp.path())).unwrap();
 
         drop(inheritance);
 
@@ -422,7 +432,7 @@ mod tests {
                 .filesystem()
                 .authorize(
                     Some(std::path::Path::new("file")),
-                    crate::policy::FsIntents::read(),
+                    AccessRights::READ,
                     "file"
                 )
                 .is_err()
@@ -432,8 +442,8 @@ mod tests {
     #[test]
     fn each_transfer_has_an_independent_file_position() {
         let inheritance = compile(PolicyConfig::default());
-        let first = inheritance.open_transfer().unwrap();
-        let second = inheritance.open_transfer().unwrap();
+        let first = inheritance.open_transfer(None).unwrap();
+        let second = inheritance.open_transfer(None).unwrap();
         let first_contents = first.read().unwrap();
         let second_contents = second.read().unwrap();
 

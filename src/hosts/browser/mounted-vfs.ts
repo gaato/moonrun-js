@@ -188,6 +188,14 @@ export class MountedVfs {
         }),
       symlink: (target, p) => mutation(p, (path) => base.symlink(target, path)),
       async: {
+        pathAt: (fd, p) =>
+          sync(() => {
+            const d = this.#fds.get(fd);
+            if (d === undefined) return take(base.async.pathAt(fd, p));
+            if (d.stat.kind !== 'dir') fail('ENOTDIR');
+            if (p === '') fail('ENOENT');
+            return `${d.path}/${p}`;
+          }),
         open: (p, f) => mounted(() => this.#open(p, f)),
         openPath: (p) => this.files.open(p, reading),
         read: (fd, b, p) =>

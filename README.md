@@ -29,8 +29,10 @@ deno run -A npm:moonrun-js program.wasm -- arg1 arg2
 bunx --bun moonrun-js program.wasm -- arg1 arg2
 ```
 
-The arguments follow `moonrun`: `[--test-args JSON] [--policy FILE [--policy-source-dir DIR]]
+The arguments follow `moonrun`: `[--test-args SELECTION] [--policy FILE [--policy-source-dir DIR]]
 [--no-stack-trace] <wasm> [-- args...]`.
+RC2 uses half-open test ranges such as `main_test.mbt:0-2,4-5/other.mbt:3-4`.
+A leading `@file` supplies UTF-8, shell-quoted arguments. Guest arguments remain literal.
 
 `moon` can use it in place of `moonrun`:
 

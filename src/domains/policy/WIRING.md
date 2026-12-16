@@ -3,7 +3,7 @@
 Reference: moon at the `upstream/moon` pin, `crates/moonrun/src` (paths below are relative to it).
 The decisions, the error texts and the denial lines are upstream's own code: `PolicyComponent`
 (component.ts) wraps the moonrun-policy wasm (crates/moonrun-policy: `policy/**`,
-`runtime/environment*.rs`, `runtime/working_directory.rs`, `filesystem/{mod,grant,host}.rs`,
+`runtime/environment*.rs`, `runtime/working_directory.rs`, `filesystem/{authorization,host}/`,
 `unstable_api/filesystem.rs`). One instance
 serves one Run. The component reaches the OS only through the capabilities it is built with
 (`abi/os-capabilities.ts` over the run's ports), and prints `Sandbox policy blocked …` itself,
@@ -53,12 +53,18 @@ pass `undefined` for a non-`Uint8Array` so that the component decodes after auth
 
 ### 3.2 Async filesystem Jobs (`kernel/fs-jobs.ts` via `authorizeFilesystem`)
 
-`policy.checkJob(payload)` is upstream `Job::check_policy` (`filesystem/job/mod.rs`),
-mirrored by the component's `filesystem/job` stub over `HostFs`'s checks. fd-based Jobs pass the
-Resource's `FileGrant`: stdio is `FileGrant::STDIO` (always allowed), a file opened by path is
-`FileGrant::from_opened_path` of `HostFile.canonicalPath` (the `realpath` taken right after the
-open), and any other Resource is `FileGrant::UNTRACKED`. A parent directory handle contributes its
-saved path in place of upstream's OS lookup of the handle's current path.
+`policy.checkJob(payload)` maps each job to the `FsOperation` used in upstream
+`filesystem/job/runner.rs`. The component's `filesystem/job` adapter calls
+`HostFs::authorize`. A successful open carries its read and write bits to
+`HostFile.grant`. Subsequent reads, writes, flushes, metadata queries and locks
+use those acquired rights even if the file moves. Stdio and untracked resources
+use separate grant sentinels.
+
+An open or removal relative to a directory retains the parent resource until
+job teardown. At dispatch the host resolves the path relative to that handle
+(`/proc/self/fd` on Linux, a directory entry in the browser VFS). Admission
+and execution use the same path. Failure to resolve it fails the job. A
+relative metadata query still uses the stored base for its policy check.
 
 Other filesystem consumers:
 

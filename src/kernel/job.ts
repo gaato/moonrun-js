@@ -26,6 +26,9 @@ export type RealpathResult =
 export type FilesystemPayload =
   | {
       readonly kind: 'open';
+      readonly parent?: Resource;
+      /** Admission result for a successful open, copied into the file upon adoption. */
+      grant?: number;
       readonly path: string;
       readonly access: number;
       readonly create: number;
@@ -67,7 +70,7 @@ export type FilesystemPayload =
   | { readonly kind: 'chmod'; readonly path: string; readonly mode: number }
   | { readonly kind: 'fsync'; readonly resource: Resource; readonly dataOnly: boolean }
   | { readonly kind: 'flock'; readonly resource: Resource; readonly exclusive: boolean }
-  | { readonly kind: 'remove'; readonly path: string }
+  | { readonly kind: 'remove'; readonly path: string; readonly parent?: Resource }
   | {
       readonly kind: 'rename';
       readonly from: string;
@@ -123,6 +126,11 @@ export type JobPayload =
   | NetworkPayload
   | ProcessPayload
   | DomainPayload;
+
+/** Resource streams are dispatched separately but use the same open-time grant. */
+export type FileOperation =
+  | FilesystemPayload
+  | Extract<JobPayload, { kind: 'stream-read' | 'stream-write' }>;
 
 /**
  * Work a domain supplies (moonrun's SQLite `Job`). The kernel schedules it like any Job;

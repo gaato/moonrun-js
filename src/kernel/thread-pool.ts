@@ -404,6 +404,8 @@ function releasePayload(payload: JobPayload, cBuffers: CBuffers): void {
       return;
     case 'statx':
     case 'file-kind-by-path':
+    case 'open':
+    case 'remove':
       if (payload.parent !== undefined) {
         relinquish(payload.parent);
       }
@@ -411,11 +413,9 @@ function releasePayload(payload: JobPayload, cBuffers: CBuffers): void {
     case 'failed':
     case 'sleep':
     case 'domain':
-    case 'open':
     case 'file-time-by-path':
     case 'access':
     case 'chmod':
-    case 'remove':
     case 'rename':
     case 'symlink':
     case 'mkdir':

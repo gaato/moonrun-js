@@ -20,11 +20,11 @@ publish = false
 # of serde_json / toml / serde_yaml / clap are part of the observable behavior).
 [workspace.dependencies]
 anyhow = "1.0.86"
+chumsky = { version = "0.14.2", default-features = false, features = ["std"] }
 clap = { version = "4.5.4", features = ["derive", "string", "env"] }
-dunce = "1.0.4"
 globset = "0.4"
 indexmap = { version = "2", features = ["serde"] }
-logos = "0.15.1"
+logos = "0.16.1"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1.0.97", features = ["preserve_order"] }

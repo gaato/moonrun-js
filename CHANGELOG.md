@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Track moonrun `0.1.20261207` (moon `454d7df`) and the MoonBit 1.0 RC2 toolchain.
+  Keep the external async comparison at 0.22.7.
+- For `--test-args`, use the RC2 file and half-open range syntax, for example
+  `main_test.mbt:0-2,4-5` for tests 0, 1 and 4. A leading `@file` reads
+  UTF-8, shell-quoted runner arguments. Guest arguments stay literal.
+- Preserve unread stdin between child processes and implement the environment
+  and directory-relative file operations used by RC2 guests.
+- Compare the same Wasm across Node 24 and 26, Deno 2.9.8 and Bun 1.4.5.
+  The [runtime differences](docs/divergences.md) include cross-process file
+  locks, Bun stack frames and Deno UDP port reuse. File watcher timeouts
+  still fail the comparison.
+
 ## 0.1.5 — 2026-10-24
 
 - Track moonrun `0.1.20261023` (`3778465`) and the matching async source revision.

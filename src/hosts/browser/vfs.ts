@@ -519,7 +519,24 @@ export class MemoryVfs {
     };
   }
   #asyncFiles(): AsyncFilePort {
+    const pathAt = (fd: HostFd, p: string): string => {
+      const dir = this.#descriptor(fd).entry;
+      if (dir.kind !== 'dir') fail('ENOTDIR');
+      const locate = (e: Entry, path: string): string | undefined => {
+        if (e === dir) return path;
+        if (e.kind === 'dir')
+          for (const [name, child] of e.children) {
+            const found = locate(child, `${path}/${name}`);
+            if (found !== undefined) return found;
+          }
+        return undefined;
+      };
+      const base = locate(this.#root, '');
+      if (base === undefined || p === '') fail('ENOENT');
+      return `${base}/${p}`;
+    };
     return {
+      pathAt: (fd, p) => attempt(() => pathAt(fd, p)),
       open: async (p, f) => this.files.open(p, f),
       openPath: (p) => this.files.open(p, readFlags),
       read: async (fd, b, p) => this.files.read(fd, b, p),
@@ -529,20 +546,7 @@ export class MemoryVfs {
       statAt: async (fd, p, follow) =>
         attempt(() => {
           if (fd === undefined || p.startsWith('/')) return this.#stat(this.#find(p, follow).entry);
-          const dir = this.#descriptor(fd).entry;
-          if (dir.kind !== 'dir') fail('ENOTDIR');
-          const locate = (e: Entry, path: string): string | undefined => {
-            if (e === dir) return path;
-            if (e.kind === 'dir')
-              for (const [name, child] of e.children) {
-                const found = locate(child, `${path}/${name}`);
-                if (found !== undefined) return found;
-              }
-            return undefined;
-          };
-          const base = locate(this.#root, '');
-          if (base === undefined || p === '') fail('ENOENT');
-          return this.#stat(this.#find(`${base}/${p}`, follow).entry);
+          return this.#stat(this.#find(pathAt(fd, p), follow).entry);
         }),
       access: async (p, m) => this.files.access(p, m),
       chmod: async (p, mode) =>

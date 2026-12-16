@@ -22,6 +22,21 @@ pub mod moon_pkg;
 #[cfg(feature = "front_matter")]
 mod target;
 
+/// Only the warning field decoder from moonutil's manifest loader is needed
+/// by the single-file parser. The remaining loader requires a build workspace.
+#[cfg(feature = "front_matter")]
+mod manifest {
+    use anyhow::Context;
+    use serde::Deserialize;
+    use serde_json_lenient::Value;
+
+    pub(crate) fn decode_warnings(value: Value, source: &str) -> anyhow::Result<Option<String>> {
+        let warnings = String::deserialize(value)
+            .with_context(|| format!("`warnings` in {source} must be a string"))?;
+        Ok((!warnings.is_empty()).then_some(warnings))
+    }
+}
+
 /// Only `DOT_MBT_DOT_MD` (front_matter.rs's `.mbt.md` branch).
 #[cfg(feature = "front_matter")]
 pub mod constants {
