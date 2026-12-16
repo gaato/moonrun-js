@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-12-16
 
 - Track moonrun `0.1.20261207` (moon `454d7df`) and the MoonBit 1.0 RC2 toolchain.
   Keep the external async comparison at 0.22.7.
