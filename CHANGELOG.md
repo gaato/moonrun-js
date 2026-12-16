@@ -9,7 +9,7 @@
   UTF-8, shell-quoted runner arguments. Guest arguments stay literal.
 - Preserve unread stdin between child processes and implement the environment
   and directory-relative file operations used by RC2 guests.
-- Compare the same Wasm across Node 24 and 26, Deno 2.9.8 and Bun 1.4.5.
+- Compare the same Wasm across Node 24 and 26, Deno 2.9.9 and Bun 1.4.5.
   The [runtime differences](docs/divergences.md) include cross-process file
   locks, Bun stack frames and Deno UDP port reuse. File watcher timeouts
   still fail the comparison.

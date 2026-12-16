@@ -16,6 +16,19 @@
       "platformAutomerge": false
     },
     {
+      "description": "The runner shares moon's Cargo.lock versions because diagnostics depend on them. Sync those versions with scripts/sync-upstream.ts when the upstream pin moves. The TLS workspace has its own lockfile.",
+      "matchManagers": ["cargo"],
+      "matchFileNames": ["crates/Cargo.toml", "crates/Cargo.lock"],
+      "rangeStrategy": "replace"
+    },
+    {
+      "description": "Keep the daily lockfile refresh from undoing the same alignment across the runner workspace.",
+      "matchManagers": ["cargo"],
+      "matchFileNames": ["crates/Cargo.toml", "crates/Cargo.lock"],
+      "matchUpdateTypes": ["lockFileMaintenance"],
+      "enabled": false
+    },
+    {
       "description": "Merge non-major GitHub Actions updates once CI passes; runtimes and the MoonBit pin move the compatibility baseline, so they stay manual.",
       "matchManagers": ["github-actions"],
       "matchDepTypes": ["action"],
