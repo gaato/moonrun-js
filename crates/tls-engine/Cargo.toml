@@ -14,7 +14,7 @@ crate-type = ["cdylib"]
 # `UnixTime::now()` does not exist on wasm32-unknown-unknown (no patch needed this way).
 # The crate itself still uses std; only rustls is built as no_std + alloc and is
 # driven through its unbuffered API.
-rustls = { version = "=0.23.46", default-features = false, features = ["ring", "tls12"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "tls12"] }
 # ring is patched (see patches/README.md) so that `SystemRandom` uses getrandom's
 # custom backend on wasm32-unknown-unknown.
 ring = { version = "=0.17.14", default-features = false, features = ["alloc", "less-safe-getrandom-custom-or-rdrand"] }
